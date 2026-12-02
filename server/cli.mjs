@@ -1,74 +1,189 @@
 #!/usr/bin/env node
-import { config, parseScreenTypes } from './config.mjs';
+import { parseArgs } from 'node:util';
+import { config } from './config.mjs';
+import { assertOpenSupported, openFigmaFile, parseOpenUrl } from './figma-app.mjs';
 import { Hub } from './hub.mjs';
-import { snapshot, snapshotSummary } from './snapshot.mjs';
+import { parseSnapshotOpts, snapshot, snapshotSummary } from './snapshot.mjs';
+import { waitForPlugin } from './wait.mjs';
 
-const argv = process.argv.slice(2);
-const cmd = argv[0];
-const flag = name => argv.includes(`--${name}`);
-const value = name => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined; };
+const USAGE = `usage:
+  node cli.mjs snapshot [options]
+  node cli.mjs open <url> [--restart] [--dev-mode] [--snapshot] [snapshot options…]
 
-if (cmd !== 'snapshot') {
-  console.log(`usage: node cli.mjs snapshot [options]
+Open options (Linux + figma-linux-next):
+  --restart          restart figma-linux-next with remote debugging if already running without it
+  --dev-mode         switch to Dev Mode (Shift+D) before starting the plugin
+  --snapshot         run snapshot for the opened file once the plugin connects
 
+Snapshot options:
   --force            rebuild everything from scratch (default: changed only)
   --file <name>      Figma file name, if more than one is connected
   --pages <a,b>      only pages whose name contains any of these terms
   --scale <n>        PNG scale (default: ${config.snapshotScale})
-  --limit <n>        max screens to rebuild in this run (default: no limit)
+  --limit <n>        max screens to rebuild in this run (default: no limit; 0 = list only)
   --json             save node.json per screen (large; only for measure)
   --icons            export used icons to icons/*.svg
   --skip <regex>     regex for skipped pages (default: cover, discarded, wireframes, benchmark, references, archive…)
   --types <a,b>      node types treated as screens (default: ${config.screenTypes.join(',')})
+  -h, --help         show this help
 
 Defaults come from ~/.fig-bridge/.env (or environment variables).
-Writes to ./.figma/<file>/ in the current folder. Requires the fig-bridge plugin open in Figma.`);
-  process.exit(cmd ? 1 : 0);
-}
+Writes to ./.figma/<file>/ in the current folder. Requires the fig-bridge plugin open in Figma.`;
 
-const rawScale = value('scale');
-const scale = rawScale !== undefined ? Number(rawScale) : config.snapshotScale;
-if (!Number.isFinite(scale) || scale <= 0) { console.error(`invalid --scale: ${rawScale}`); process.exit(1); }
+const SNAPSHOT_OPTIONS = {
+  help: { type: 'boolean', short: 'h' },
+  force: { type: 'boolean' },
+  file: { type: 'string' },
+  pages: { type: 'string' },
+  scale: { type: 'string' },
+  limit: { type: 'string' },
+  json: { type: 'boolean' },
+  icons: { type: 'boolean' },
+  skip: { type: 'string' },
+  types: { type: 'string' },
+};
 
-const rawLimit = value('limit');
-const limit = rawLimit !== undefined ? Number(rawLimit) : Infinity;
-if (rawLimit !== undefined && (!Number.isFinite(limit) || limit < 0)) { console.error(`invalid --limit: ${rawLimit}`); process.exit(1); }
+const OPEN_OPTIONS = {
+  ...SNAPSHOT_OPTIONS,
+  restart: { type: 'boolean' },
+  'dev-mode': { type: 'boolean' },
+  snapshot: { type: 'boolean' },
+};
 
-const hub = new Hub();
-await hub.start();
-const finish = code => { process.exitCode = code; hub.stop(); };
-
-if (hub.role === 'error') {
-  console.error(hub.error);
-  finish(1);
-} else {
-  const waitSec = config.pluginWaitSec;
-  const waitLabel = waitSec >= 60 && waitSec % 60 === 0 ? `${waitSec / 60} min` : `${waitSec} s`;
-
-  process.stderr.write('waiting for the fig-bridge plugin in Figma');
-  let connected = false;
-  for (let i = 0; ; i++) {
-    const s = await hub.status();
-    if (s.files?.length) { connected = true; break; }
-    if (i >= waitSec) { console.error(`\nno file connected within ${waitLabel}. Open the plugin in Figma and run again.`); finish(1); break; }
-    if (i % 5 === 0) process.stderr.write('.');
-    await new Promise(r => setTimeout(r, 1000));
-  }
-  if (connected) {
-    process.stderr.write(' connected\n');
-    try {
-      const rawTypes = value('types');
-      const types = rawTypes !== undefined ? parseScreenTypes(rawTypes) : undefined;
-      const r = await snapshot(hub, {
-        file: value('file'), pages: value('pages')?.split(',').map(s => s.trim()).filter(Boolean), skipPattern: value('skip'),
-        screenTypes: types?.length ? types : undefined,
-        force: flag('force'), scale, limit, json: flag('json'), icons: flag('icons'),
-      });
-      console.log(snapshotSummary(r));
-      finish(0);
-    } catch (e) {
-      console.error(`error: ${e.message}`);
-      finish(1);
+function parseSubcommand(args, options, allowPositionals) {
+  const res = parseArgs({ args, options, strict: true, allowPositionals, tokens: true });
+  for (const t of res.tokens) {
+    if (t.kind === 'option' && t.inlineValue === false && typeof t.value === 'string' && (t.value.startsWith('--') || t.value === '-h')) {
+      throw new Error(`Option '--${t.name}' argument is missing`);
     }
   }
+  return res;
+}
+
+const toSnapshotOpts = v => parseSnapshotOpts({
+  file: v.file,
+  pages: v.pages,
+  skipPattern: v.skip,
+  types: v.types,
+  force: v.force,
+  scale: v.scale,
+  limit: v.limit,
+  json: v.json,
+  icons: v.icons,
+});
+
+async function withHub(fn) {
+  const hub = new Hub();
+  await hub.start();
+  try {
+    if (hub.role === 'error') {
+      console.error(hub.error);
+      process.exitCode = 1;
+      return;
+    }
+    await fn(hub);
+    process.exitCode = 0;
+  } catch (e) {
+    console.error(`error: ${e.message}`);
+    process.exitCode = 1;
+  } finally {
+    hub.stop();
+  }
+}
+
+function makeTicker() {
+  let waited = false;
+  return {
+    onTick: i => {
+      if (!waited) { waited = true; process.stderr.write('waiting for the fig-bridge plugin in Figma'); }
+      if (i % 5 === 0) process.stderr.write('.');
+    },
+    end: ok => { if (waited) process.stderr.write(ok ? ' connected\n' : '\n'); },
+  };
+}
+
+const argv = process.argv.slice(2);
+const cmd = argv[0];
+
+if (!cmd) {
+  console.log(USAGE);
+  process.exit(1);
+}
+if (cmd === '--help' || cmd === '-h') {
+  console.log(USAGE);
+  process.exit(0);
+}
+if (cmd !== 'snapshot' && cmd !== 'open') {
+  console.error(`error: unknown command: ${cmd}`);
+  console.log(USAGE);
+  process.exit(1);
+}
+
+let parsedArgs;
+try {
+  parsedArgs = parseSubcommand(argv.slice(1), cmd === 'open' ? OPEN_OPTIONS : SNAPSHOT_OPTIONS, cmd === 'open');
+} catch (e) {
+  console.error(`error: ${e.message}`);
+  process.exit(1);
+}
+
+const { values, positionals } = parsedArgs;
+if (values.help) {
+  console.log(USAGE);
+  process.exit(0);
+}
+
+if (cmd === 'open') {
+  if (positionals.length > 1) {
+    console.error(`error: unexpected argument: ${positionals[1]}`);
+    process.exit(1);
+  }
+  let parsed, snapOpts = null;
+  try {
+    parsed = parseOpenUrl(positionals[0]);
+    assertOpenSupported();
+    if (values.snapshot) snapOpts = toSnapshotOpts(values);
+  } catch (e) {
+    console.error(`error: ${e.message}`);
+    process.exit(1);
+  }
+  if (parsed.converted) console.error(`notice: /proto/ links do not run plugins; opening ${parsed.url}`);
+
+  await withHub(async hub => {
+    const tick = makeTicker();
+    let file;
+    try {
+      ({ file } = await openFigmaFile(hub, { url: parsed.url, restart: Boolean(values.restart), devMode: Boolean(values['dev-mode']), onTick: tick.onTick }));
+      tick.end(true);
+    } catch (e) {
+      tick.end(false);
+      throw e;
+    }
+    console.log(`connected: ${file}`);
+    if (snapOpts) {
+      const r = await snapshot(hub, { ...snapOpts, file: snapOpts.file || file });
+      console.log(snapshotSummary(r));
+    }
+  });
+} else {
+  let snapOpts;
+  try { snapOpts = toSnapshotOpts(values); }
+  catch (e) { console.error(`error: ${e.message}`); process.exit(1); }
+
+  await withHub(async hub => {
+    const tick = makeTicker();
+    try {
+      await waitForPlugin(hub, snapOpts.file || '', config.pluginWaitSec, tick.onTick, 0, {
+        allowMultiple: !snapOpts.file,
+        matchSubstring: Boolean(snapOpts.file),
+        hint: 'Open the plugin in Figma and run again.',
+      });
+      tick.end(true);
+    } catch (e) {
+      tick.end(false);
+      throw e;
+    }
+    const r = await snapshot(hub, snapOpts);
+    console.log(snapshotSummary(r));
+  });
 }

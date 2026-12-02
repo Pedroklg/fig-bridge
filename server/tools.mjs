@@ -1,28 +1,29 @@
 import crypto from 'node:crypto';
-import { config, parseScreenTypes } from './config.mjs';
+import { config } from './config.mjs';
+import { openFigmaFile } from './figma-app.mjs';
+import { normalizeNodeId, parseFigmaUrl } from './figma-url.mjs';
 import { save, safeName, kb } from './files.mjs';
 import { treeText, cssText, framesText, nodesText, tokensText } from './format.mjs';
 import { NO_FILE_MSG } from './hub.mjs';
-import { restEnabled, parseFigmaUrl, restImage, restNodes, restToTree } from './rest.mjs';
-import { snapshot, snapshotSummary } from './snapshot.mjs';
+import { restEnabled, restImage, restNodes, restToTree } from './rest.mjs';
+import { parseSnapshotOpts, snapshot, snapshotSummary } from './snapshot.mjs';
 
 const text = t => ({ content: [{ type: 'text', text: t }] });
 const limit = t => (t.length > config.maxText ? `${t.slice(0, config.maxText)}\n…(truncated at ${config.maxText} characters; full output in the file)` : t);
-const lastSent = new Map();
-
-function reply(key, body, file, full) {
-  const hash = crypto.createHash('sha1').update(body).digest('hex');
-  if (config.dedupe && !full && lastSent.get(key) === hash) {
-    return text(`(same as the previous call, no changes in Figma${file ? `; full output in ${file}` : ''}. Use full:true to resend.)`);
-  }
-  lastSent.set(key, hash);
-  return text(limit((file ? `file: ${file}\n` : '') + body));
-}
 
 function nodeIdFrom(a) {
-  const raw = a.nodeId || parseFigmaUrl(a.url).nodeId;
+  const rawId = typeof a.nodeId === 'string' ? a.nodeId.trim() : a.nodeId;
+  const raw = rawId || (a.url ? parseFigmaUrl(a.url).nodeId : undefined);
   if (!raw) throw new Error('provide nodeId (e.g. "12:34") or a Figma url with node-id');
-  return /^\d+-\d+$/.test(raw) ? raw.replace('-', ':') : raw;
+  return normalizeNodeId(raw) || String(raw).trim();
+}
+
+export function restNodesFile(ids) {
+  const stem = safeName(ids.join('_'));
+  const capped = stem.length > 100
+    ? `${stem.slice(0, 60)}-${crypto.createHash('sha1').update(stem).digest('hex').slice(0, 12)}`
+    : stem;
+  return `rest/${capped}-nodes.json`;
 }
 
 const P = {
@@ -34,7 +35,18 @@ const P = {
 const schema = (props = {}, required = []) => ({ type: 'object', properties: { ...props, file: P.file }, required });
 
 export function buildTools(hub) {
-  const call = (cmd, args, file) => hub.call(cmd, args, file);
+  const lastSent = new Map();
+  const scopeOf = (r, a) => r.client?.id || r.client?.file || a.file || '';
+  const reply = (scope, key, body, file, full) => {
+    const fullKey = `${scope}|${key}`;
+    const hash = crypto.createHash('sha1').update(body).digest('hex');
+    if (config.dedupe && !full && lastSent.get(fullKey) === hash) {
+      return text(`(same as the previous call, no changes in Figma${file ? `; full output in ${file}` : ''}. Use full:true to resend.)`);
+    }
+    lastSent.set(fullKey, hash);
+    return text(limit((file ? `file: ${file}\n` : '') + body));
+  };
+  const call = (cmd, args, file, opts) => hub.call(cmd, args, file, opts);
   const tools = [
     {
       name: 'status', description: 'Connection status, connected files, and output folder. Call first.',
@@ -48,7 +60,7 @@ export function buildTools(hub) {
     {
       name: 'list_frames', description: 'Pages and top-level frames/sections.',
       inputSchema: schema({ page: { type: 'string', description: 'Filter by page name' }, full: P.full }),
-      run: async a => { const r = await call('list_frames', { page: a.page }, a.file); return reply(`frames|${a.page}`, framesText(r.value), null, a.full); },
+      run: async a => { const r = await call('list_frames', { page: a.page }, a.file, { noCache: !!a.full }); return reply(scopeOf(r, a), `frames|${a.page ?? ''}`, framesText(r.value), null, a.full); },
     },
     {
       name: 'find_nodes', description: 'Search nodes by name substring and/or type (FRAME, INSTANCE, TEXT, COMPONENT…).',
@@ -70,7 +82,7 @@ export function buildTools(hub) {
       inputSchema: schema({ nodeId: P.nodeId, url: P.url, scale: { type: 'number', default: 2 }, preview: { type: 'boolean', default: true, description: 'false = save only, do not return image' } }),
       run: async a => {
         const id = nodeIdFrom(a), scale = a.scale || 2;
-        const r = await call('export_png', { nodeId: id, scale, previewMax: config.previewMax }, a.file);
+        const r = await call('export_png', { nodeId: id, scale, previewMax: a.preview === false ? 0 : config.previewMax }, a.file);
         const file = save(`${safeName(id)}@${scale}x.png`, Buffer.from(r.value.file, 'base64'));
         const info = { type: 'text', text: `file: ${file} (${r.value.w}×${r.value.h} px${r.cached ? ', cached' : ''})` };
         if (a.preview === false) return { content: [info] };
@@ -81,6 +93,7 @@ export function buildTools(hub) {
       name: 'export_batch', description: 'Export multiple PNGs straight to disk without returning images.',
       inputSchema: schema({ nodeIds: { type: 'array', items: { type: 'string' } }, scale: { type: 'number', default: 2 }, folder: { type: 'string', description: 'Subfolder inside the output directory' } }, ['nodeIds']),
       run: async a => {
+        if (!Array.isArray(a.nodeIds) || !a.nodeIds.length) throw new Error('provide a non-empty nodeIds array');
         const scale = a.scale || 2;
         const r = await call('export_batch', { nodeIds: a.nodeIds.map(id => nodeIdFrom({ nodeId: id })), scale }, a.file);
         return text(r.value.map(x => x.error ? `${x.id}: error ${x.error}` : `${x.id} "${x.name}": ${save(`${a.folder ? safeName(a.folder) + '/' : ''}${safeName(x.id)}@${scale}x.png`, Buffer.from(x.b64, 'base64'))}`).join('\n'));
@@ -101,9 +114,9 @@ export function buildTools(hub) {
       inputSchema: schema({ nodeId: P.nodeId, url: P.url, depth: { type: 'number', default: 4 }, includeHidden: { type: 'boolean', default: false }, coords: { type: 'boolean', default: false }, full: P.full }),
       run: async a => {
         const id = nodeIdFrom(a), args = { nodeId: id, depth: a.depth ?? 4, includeHidden: !!a.includeHidden };
-        const r = await call('get_tree', args, a.file);
+        const r = await call('get_tree', args, a.file, { noCache: !!a.full });
         const file = save(`${safeName(id)}-tree.json`, JSON.stringify(r.value));
-        return reply(`tree|${JSON.stringify(args)}|${a.coords}`, treeText(r.value, { coords: a.coords }), file, a.full);
+        return reply(scopeOf(r, a), `tree|${JSON.stringify(args)}|${!!a.coords}`, treeText(r.value, { coords: a.coords }), file, a.full);
       },
     },
     {
@@ -111,18 +124,18 @@ export function buildTools(hub) {
       inputSchema: schema({ nodeId: P.nodeId, url: P.url, depth: { type: 'number', default: 2 }, includeHidden: { type: 'boolean', default: false }, full: P.full }),
       run: async a => {
         const id = nodeIdFrom(a), args = { nodeId: id, depth: a.depth ?? 2, includeHidden: !!a.includeHidden };
-        const r = await call('get_css', args, a.file);
+        const r = await call('get_css', args, a.file, { noCache: !!a.full });
         const file = save(`${safeName(id)}-css.json`, JSON.stringify(r.value));
-        return reply(`css|${JSON.stringify(args)}`, cssText(r.value), file, a.full);
+        return reply(scopeOf(r, a), `css|${JSON.stringify(args)}`, cssText(r.value), file, a.full);
       },
     },
     {
       name: 'get_tokens', description: 'Local variables (by mode) and color, text, and effect styles in the file.',
       inputSchema: schema({ full: P.full }),
       run: async a => {
-        const r = await call('get_tokens', {}, a.file);
+        const r = await call('get_tokens', {}, a.file, { noCache: !!a.full });
         const file = save('tokens.json', JSON.stringify(r.value, null, 1));
-        return reply('tokens', tokensText(r.value), file, a.full);
+        return reply(scopeOf(r, a), 'tokens', tokensText(r.value), file, a.full);
       },
     },
     {
@@ -143,17 +156,34 @@ export function buildTools(hub) {
         scale: { type: 'number', default: config.snapshotScale, description: 'PNG scale (default from config)' },
         json: { type: 'boolean', default: false, description: 'Save node.json per screen (large; only for measure)' },
         icons: { type: 'boolean', default: false, description: 'Export used icons to icons/*.svg' },
-        limit: { type: 'number', default: config.snapshotLimit, description: 'Max screens rebuilt per call (default from config); call again to continue' },
+        limit: { type: 'number', default: config.snapshotLimit, description: 'Max screens rebuilt per call (default from config; 0 = list only); call again to continue' },
       }),
-      run: async a => {
-        const types = a.types ? parseScreenTypes(a.types) : undefined;
-        return text(snapshotSummary(await snapshot(hub, { file: a.file, pages: a.pages, screenTypes: types?.length ? types : undefined, force: a.force, scale: a.scale || config.snapshotScale, json: !!a.json, icons: !!a.icons, limit: a.limit || config.snapshotLimit })));
-      },
+      run: async a => text(snapshotSummary(await snapshot(hub, parseSnapshotOpts(a, { defaultLimit: config.snapshotLimit })))),
     },
   ];
 
+  if (process.platform === 'linux') {
+    tools.push({
+      name: 'open_file',
+      description: 'Open a Figma link in figma-linux-next, start the fig-bridge plugin, and wait until it connects. Linux + figma-linux-next only; may restart the app only when restart is true — ask the user before passing restart: true.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Figma link (/design/, /file/, or /proto/)' },
+          restart: { type: 'boolean', default: false, description: 'Restart figma-linux-next with remote debugging if already running without it (ask the user before passing true)' },
+          devMode: { type: 'boolean', default: false, description: 'Switch to Dev Mode (Shift+D) before starting the plugin (for view-only files with a Dev or Full seat)' },
+        },
+        required: ['url'],
+      },
+      run: async a => {
+        const { file, converted } = await openFigmaFile(hub, { url: a.url, restart: !!a.restart, devMode: !!a.devMode });
+        return text(converted ? `connected: ${file} (converted /proto/ link to /design/)` : `connected: ${file}`);
+      },
+    });
+  }
+
   if (restEnabled()) {
-    const keyOf = a => a.fileKey || parseFigmaUrl(a.url).fileKey || (() => { throw new Error('provide url or fileKey'); })();
+    const keyOf = a => a.fileKey || (a.url ? parseFigmaUrl(a.url).key : undefined) || (() => { throw new Error('provide url or fileKey'); })();
     tools.push(
       {
         name: 'rest_export_png', description: `PNG through the Figma REST API using your token, for when Figma Desktop is not open. Counts against your REST API rate limit (cached ${config.restCacheHours} h). Prefer export_png.`,
@@ -167,12 +197,12 @@ export function buildTools(hub) {
       },
       {
         name: 'rest_get_nodes', description: `Node tree through the Figma REST API using your token, for when Figma Desktop is not open. Counts against your REST API rate limit (cached ${config.restCacheHours} h). Prefer get_tree.`,
-        inputSchema: { type: 'object', properties: { url: P.url, fileKey: { type: 'string' }, nodeIds: { type: 'array', items: { type: 'string' } }, depth: { type: 'number', default: 3 } } },
+        inputSchema: { type: 'object', properties: { url: P.url, fileKey: { type: 'string' }, nodeId: P.nodeId, nodeIds: { type: 'array', items: { type: 'string' } }, depth: { type: 'number', default: 3 } } },
         run: async a => {
           const ids = a.nodeIds?.length ? a.nodeIds.map(id => nodeIdFrom({ nodeId: id })) : [nodeIdFrom(a)];
           const depth = a.depth ?? 3;
           const { data, cached } = await restNodes(keyOf(a), ids, depth + 1);
-          const file = save(`rest/${safeName(ids.join('_'))}-nodes.json`, JSON.stringify(data));
+          const file = save(restNodesFile(ids), JSON.stringify(data));
           const body = ids.map(id => data.nodes?.[id]?.document ? treeText(restToTree(data.nodes[id].document, depth)) : `${id}: not found`).join('\n');
           return text(limit(`file: ${file}${cached ? ' (cached)' : ''}\n${body}`));
         },

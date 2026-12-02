@@ -68,6 +68,7 @@ If `.figma/` exists in the repo root, read the local snapshot first (skill `figm
 | `get_tokens` | Variables by mode and color, text and effect styles |
 | `get_node_json` | Full REST-format JSON, file only |
 | `snapshot` | Local copy of the file in `.figma/` (see skill `figma-snapshot`) |
+| `open_file` | Linux + `figma-linux-next` only: open a Figma link and start the plugin (ask the user before passing `restart: true`) |
 | `rest_export_png`, `rest_get_nodes` | Optional; only with `FIGMA_TOKEN`; use the user's token and count against the REST API rate limit |
 
 ## REST tools (optional)

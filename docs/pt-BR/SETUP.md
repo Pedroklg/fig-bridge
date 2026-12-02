@@ -85,6 +85,8 @@ O Claude Code roda no Linux do WSL e o Figma Desktop roda no Windows. O WSL2 enc
    ```
 2. O [figma-linux-next](https://github.com/arximus88/figma-linux-next) é um cliente da comunidade, sem suporte do Figma; use por sua conta. Importe o plugin por `~/.fig-bridge/plugin/manifest.json` se o seu cliente aceitar plugins de desenvolvimento.
 
+Com o `figma-linux-next` no Linux (e Node.js 22+), você também pode abrir um link do Figma e iniciar o plugin automaticamente via CLI (`node ~/.fig-bridge/server/cli.mjs open <url> [--snapshot]`) ou pela tool `open_file` no Claude Code — veja [docs/open.md](../open.md) para requisitos, opções (`--restart`, `--dev-mode`), notas de segurança e dicas para WSL.
+
 No macOS, o mesmo `install.sh` deve funcionar com o Figma Desktop (não testado no CI).
 
 ---

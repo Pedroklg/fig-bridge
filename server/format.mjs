@@ -1,13 +1,13 @@
 const clip = (s, n = 80) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
-const q = s => JSON.stringify(clip(String(s).replace(/\s+/g, ' ').trim()));
+const q = (s, max = 80) => JSON.stringify(clip(String(s).replace(/\s+/g, ' ').trim(), max));
 const box = n => (n.w != null ? ` ${n.w}×${n.h}` : '');
 
 function attrs(n, coords) {
   const a = [];
   if (coords && n.x != null) a.push(`@${n.x},${n.y}`);
-  if (n.text != null) a.push(q(n.text));
+  if (n.text != null) a.push(q(n.text, 2000));
   if (n.font) a.push(`${n.font}${n.lineHeight ? ` lh${n.lineHeight}` : ''}${n.align ? ` ${n.align}` : ''}`);
-  if (n.segments) a.push(`segments: ${n.segments.map(s => `${q(s.chars)} ${s.font}${s.color ? ` ${s.color}` : ''}`).join(' | ')}`);
+  if (n.segments) a.push(`segments: ${n.segments.map(s => `${q(s.chars, 2000)} ${s.font}${s.color ? ` ${s.color}` : ''}`).join(' | ')}`);
   if (n.layout) a.push(n.layout);
   if (n.sizing) a.push(n.sizing);
   if (n.fills?.length) a.push(`bg ${n.fills.join(',')}`);
@@ -40,7 +40,7 @@ export function cssText(list) {
   const seen = new Map();
   return list.map(n => {
     const pad = '  '.repeat(n.depth);
-    const head = `${pad}#${n.id} ${q(n.name)} [${n.type}]${n.text != null ? ' ' + q(n.text) : ''}${n.visible === false ? ' HIDDEN' : ''}`;
+    const head = `${pad}#${n.id} ${q(n.name)} [${n.type}]${n.text != null ? ' ' + q(n.text, 2000) : ''}${n.visible === false ? ' HIDDEN' : ''}`;
     const body = Object.entries(n.css || {}).map(([k, v]) => `${k}: ${v}`).join('; ');
     if (!body) return head;
     if (seen.has(body)) return `${head}\n${pad}  = same CSS as #${seen.get(body)}`;

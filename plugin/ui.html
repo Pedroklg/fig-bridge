@@ -6,26 +6,35 @@ const API = 'http://localhost:__PORT__';
 const SECRET = '__SECRET__';
 const HEADERS = { 'X-Fig-Bridge-Secret': SECRET };
 const client = Math.random().toString(36).slice(2, 10);
+const started = String(Date.now());
 const statusEl = document.getElementById('s'), detailEl = document.getElementById('d');
 let info = { file: '', key: '', page: '', v: '1' };
 let jobs = 0;
+let loopStarted = false;
+let infoTimer = null;
 
-const qs = () => new URLSearchParams({ client, file: info.file, key: info.key, page: info.page, v: info.v === '-1' ? String(Date.now()) : info.v });
+const qs = () => new URLSearchParams({ client, started, file: info.file, key: info.key, page: info.page, v: info.v === '-1' ? String(Date.now()) : info.v });
 const showDetail = () => { detailEl.textContent = `${info.file} · ${info.page}\n${jobs} commands served`; };
 
-onmessage = e => {
-  const m = e.data.pluginMessage;
-  if (!m) return;
-  if (m.type === 'info') { info = m; showDetail(); }
-  if (m.type === 'selection') fetch(`${API}/event?${qs()}`, { method: 'POST', headers: HEADERS, body: JSON.stringify(m) }).catch(() => {});
-  if (m.type === 'result') {
-    jobs++; showDetail();
-    const body = m.kind === 'json' ? JSON.stringify(m.value) : m.value;
-    fetch(`${API}/result?id=${m.id}&kind=${m.kind}`, { method: 'POST', headers: HEADERS, body }).catch(() => {});
+async function postResult(id, kind, body) {
+  const url = `${API}/result?id=${encodeURIComponent(id)}&kind=${encodeURIComponent(kind)}`;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const r = await fetch(url, { method: 'POST', headers: HEADERS, body });
+      if (r.ok || r.status < 500) return;
+    } catch {}
+    if (i === 0) await new Promise(r => setTimeout(r, 300));
   }
-};
+}
 
-(async function loop() {
+function pushInfo() {
+  clearTimeout(infoTimer);
+  infoTimer = setTimeout(() => {
+    fetch(`${API}/event?${qs()}`, { method: 'POST', headers: HEADERS, body: '{"type":"info"}' }).catch(() => {});
+  }, 200);
+}
+
+async function loop() {
   for (;;) {
     try {
       const r = await fetch(`${API}/next?${qs()}`, { headers: HEADERS });
@@ -40,5 +49,41 @@ onmessage = e => {
       await new Promise(r => setTimeout(r, 3000));
     }
   }
-})();
+}
+
+function startLoop() {
+  if (loopStarted) return;
+  loopStarted = true;
+  clearTimeout(startTimer);
+  loop();
+}
+const startTimer = setTimeout(startLoop, 1000);
+
+onmessage = e => {
+  const m = e.data.pluginMessage;
+  if (!m) return;
+  if (m.type === 'info') {
+    info = m;
+    showDetail();
+    if (!loopStarted) startLoop();
+    else pushInfo();
+  }
+  if (m.type === 'selection') fetch(`${API}/event?${qs()}`, { method: 'POST', headers: HEADERS, body: JSON.stringify(m) }).catch(() => {});
+  if (m.type === 'result') {
+    jobs++; showDetail();
+    let kind = m.kind, body = m.value;
+    if (kind === 'json') {
+      try {
+        body = JSON.stringify(m.value);
+        if (body === undefined) body = 'null';
+      } catch (err) {
+        kind = 'error';
+        body = `failed to serialize result: ${err && err.message ? err.message : err}`;
+      }
+    } else if (kind === 'bin' && body && !(body instanceof Uint8Array)) {
+      body = new Uint8Array(body);
+    }
+    postResult(m.id, kind, body);
+  }
+};
 </script>

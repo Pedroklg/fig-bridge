@@ -60,7 +60,7 @@ jobs:
           foreach ($s in 'fig-bridge', 'figma-snapshot') {
             if (-not (Test-Path "$HOME\.claude\skills\$s\SKILL.md")) { throw "missing skill $s" }
           }
-          node "$h\server\cli.mjs" | Out-Null
+          node "$h\server\cli.mjs" --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "cli exited $LASTEXITCODE" }
 
   install-unix:
@@ -97,4 +97,4 @@ jobs:
           '
           test -f "$HOME/.claude/skills/fig-bridge/SKILL.md"
           test -f "$HOME/.claude/skills/figma-snapshot/SKILL.md"
-          node "$h/server/cli.mjs" >/dev/null
+          node "$h/server/cli.mjs" --help >/dev/null

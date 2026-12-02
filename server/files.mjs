@@ -2,10 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.mjs';
 
-export const safeName = s => String(s).replace(/[^\w.-]+/g, '_');
+export const safeName = s => {
+  const clean = String(s).replace(/[^\w.-]+/g, '_');
+  return /^\.+$/.test(clean) ? '_' : clean;
+};
 
 export function save(relPath, data) {
-  const file = path.join(config.out, relPath);
+  const outRoot = path.resolve(config.out);
+  const file = path.resolve(outRoot, relPath);
+  const rel = path.relative(outRoot, file);
+  if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+    throw new Error(`refusing to write outside output directory: ${relPath}`);
+  }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, data);
   return file;
