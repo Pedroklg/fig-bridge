@@ -36,6 +36,14 @@ All notable changes to this project are documented here. The format follows [Kee
 - `snapshot` tracks and keys section folders and `changedSections` by section id instead of name (disambiguating duplicate section slugs on the same page with the id slug, refreshing section `_overview.png` when a screen is removed, and escaping `|` and newlines in `INDEX.md` table cells).
 - Hardened path handling: `snapshot` checks that old screen directories resolve inside `<base>/screens/` before `rmSync`, `safeName` maps dot-only names to `_`, `save()` rejects paths outside `config.out`, and `rest_get_nodes` hashes filenames longer than 100 characters.
 - `snapshot` now collects observed colors, fonts (including `Auto` line-height and hyphenated family names), radii, and gaps from structured `tree` data per screen (preserving counts on unchanged screens) instead of regex-parsing `tree.txt`, and counts component and flow screen usage by screen id rather than name.
+- Plugin now waits for initial file/page metadata before opening its first long-poll and pushes later `info` updates to `/event` (debounced 200 ms), removing the up-to-20 s stale-cache and startup window; `full: true` now also bypasses the hub cache.
+- Plugin now subscribes to document-wide `documentchange` after `loadAllPagesAsync()` so edits on unvisited pages invalidate cached reads; `get_tokens` and `resolve_tokens` are now uncached.
+- Bulk commands (`snapshot_screen`, `snapshot_list`, `export_*`, `get_node_json`) are no longer held in the hub cache, and the remaining read cache is capped at 50 MB and purged on version bumps and plugin disconnects.
+- Closing the plugin mid-command or receiving malformed JSON on `/result` now rejects pending callers immediately instead of waiting for `FIG_BRIDGE_TIMEOUT_MS`; overlapping `/next` polls for the same client no longer drop the live connection, and `stop()` clears selection waiters.
+- Follower RPC timeouts now accommodate long `wait_for_selection` calls without spurious leader takeover or retries, ignore `TimeoutError`/abort for failover, and share a single takeover attempt across concurrent calls.
+- Numeric settings in `.env` and environment variables are now range-validated (e.g. `FIG_BRIDGE_PORT` 1–65535, positive timeouts/scale, non-negative limits/CSS depth) with warnings and default fallbacks, unquoted inline `#` comments in `.env` are stripped, `server/index.mjs` handles startup failures cleanly and stops the hub on stdin close, and `FIG_BRIDGE_PREVIEW_MAX=0` safely skips preview downscaling.
+- `scripts/build-plugin.mjs` now preserves `$` sequences (such as `$&`) in custom `FIG_BRIDGE_SECRET` values and enforces `0600` permissions on `ui.html` when overwriting an existing file.
+- Plugin UI now reports serialization failures as error results and retries a failed `POST /result` once.
 
 ## [0.5.0] - 2026-12-01
 

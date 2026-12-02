@@ -43,7 +43,7 @@ const P = {
 const schema = (props = {}, required = []) => ({ type: 'object', properties: { ...props, file: P.file }, required });
 
 export function buildTools(hub) {
-  const call = (cmd, args, file) => hub.call(cmd, args, file);
+  const call = (cmd, args, file, opts) => hub.call(cmd, args, file, opts);
   const tools = [
     {
       name: 'status', description: 'Connection status, connected files, and output folder. Call first.',
@@ -57,7 +57,7 @@ export function buildTools(hub) {
     {
       name: 'list_frames', description: 'Pages and top-level frames/sections.',
       inputSchema: schema({ page: { type: 'string', description: 'Filter by page name' }, full: P.full }),
-      run: async a => { const r = await call('list_frames', { page: a.page }, a.file); return reply(`frames|${a.page}`, framesText(r.value), null, a.full); },
+      run: async a => { const r = await call('list_frames', { page: a.page }, a.file, { noCache: !!a.full }); return reply(`frames|${a.page}`, framesText(r.value), null, a.full); },
     },
     {
       name: 'find_nodes', description: 'Search nodes by name substring and/or type (FRAME, INSTANCE, TEXT, COMPONENT…).',
@@ -110,7 +110,7 @@ export function buildTools(hub) {
       inputSchema: schema({ nodeId: P.nodeId, url: P.url, depth: { type: 'number', default: 4 }, includeHidden: { type: 'boolean', default: false }, coords: { type: 'boolean', default: false }, full: P.full }),
       run: async a => {
         const id = nodeIdFrom(a), args = { nodeId: id, depth: a.depth ?? 4, includeHidden: !!a.includeHidden };
-        const r = await call('get_tree', args, a.file);
+        const r = await call('get_tree', args, a.file, { noCache: !!a.full });
         const file = save(`${safeName(id)}-tree.json`, JSON.stringify(r.value));
         return reply(`tree|${JSON.stringify(args)}|${a.coords}`, treeText(r.value, { coords: a.coords }), file, a.full);
       },
@@ -120,7 +120,7 @@ export function buildTools(hub) {
       inputSchema: schema({ nodeId: P.nodeId, url: P.url, depth: { type: 'number', default: 2 }, includeHidden: { type: 'boolean', default: false }, full: P.full }),
       run: async a => {
         const id = nodeIdFrom(a), args = { nodeId: id, depth: a.depth ?? 2, includeHidden: !!a.includeHidden };
-        const r = await call('get_css', args, a.file);
+        const r = await call('get_css', args, a.file, { noCache: !!a.full });
         const file = save(`${safeName(id)}-css.json`, JSON.stringify(r.value));
         return reply(`css|${JSON.stringify(args)}`, cssText(r.value), file, a.full);
       },
@@ -129,7 +129,7 @@ export function buildTools(hub) {
       name: 'get_tokens', description: 'Local variables (by mode) and color, text, and effect styles in the file.',
       inputSchema: schema({ full: P.full }),
       run: async a => {
-        const r = await call('get_tokens', {}, a.file);
+        const r = await call('get_tokens', {}, a.file, { noCache: !!a.full });
         const file = save('tokens.json', JSON.stringify(r.value, null, 1));
         return reply('tokens', tokensText(r.value), file, a.full);
       },

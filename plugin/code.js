@@ -2,7 +2,9 @@ figma.showUI(__html__, { width: 320, height: 150 });
 
 let version = 1;
 let pagesLoaded = false;
-const watched = new Set();
+let pagesPromise = null;
+let docWatched = false;
+const watched = new Map();
 
 const post = msg => figma.ui.postMessage(msg);
 const fileKey = () => { try { return figma.fileKey || ''; } catch (e) { return ''; } };
@@ -10,17 +12,32 @@ const sendInfo = () => post({ type: 'info', file: figma.root.name, key: fileKey(
 const bump = () => { version++; sendInfo(); };
 
 function watchPage() {
+  if (docWatched) return;
   const page = figma.currentPage;
   if (watched.has(page.id)) return;
-  watched.add(page.id);
+  watched.set(page.id, page);
   try { page.on('nodechange', bump); } catch (e) { version = -1; }
+}
+function watchDocument() {
+  if (docWatched) return;
+  try {
+    figma.on('documentchange', bump);
+    docWatched = true;
+    for (const page of watched.values()) { try { if (typeof page.off === 'function') page.off('nodechange', bump); } catch (e) {} }
+    watched.clear();
+    if (version < 1) { version = 1; sendInfo(); }
+  } catch (e) {}
 }
 watchPage();
 sendInfo();
 figma.on('currentpagechange', () => { watchPage(); bump(); });
 figma.on('selectionchange', () => post({ type: 'selection', nodes: figma.currentPage.selection.map(brief) }));
 
-async function loadPages() { if (!pagesLoaded) { await figma.loadAllPagesAsync(); pagesLoaded = true; } }
+async function loadPages() {
+  if (pagesLoaded) return;
+  if (!pagesPromise) pagesPromise = figma.loadAllPagesAsync().then(() => { pagesLoaded = true; watchDocument(); }, e => { pagesPromise = null; throw e; });
+  await pagesPromise;
+}
 async function node(id) {
   const n = await figma.getNodeByIdAsync(id);
   if (!n) throw new Error('node not found: ' + id);
@@ -191,7 +208,7 @@ const handlers = {
     const bytes = await n.exportAsync({ format: 'PNG', constraint: { type: 'SCALE', value: scale || 2 } });
     const size = pngSize(bytes);
     let preview = null;
-    if (Math.max(size.w, size.h) > previewMax) {
+    if (previewMax > 0 && Math.max(size.w, size.h) > previewMax) {
       const wide = size.w >= size.h;
       preview = figma.base64Encode(await n.exportAsync({ format: 'PNG', constraint: { type: wide ? 'WIDTH' : 'HEIGHT', value: previewMax } }));
     }

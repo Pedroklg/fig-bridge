@@ -127,9 +127,22 @@ console.log('---- get_tree sample ----\n' + tree + '\n--------------------------
 r = await a.tool('get_tree', { nodeId: '10:1' });
 ok(a.txt(r).startsWith('(same as the previous call'), 'dedupe on identical repeat');
 
-plugin.send('edit'); await sleep(300);
+plugin.send({ type: 'set-text', id: 'I10:2;1:1', text: 'Cancel edited' }); await sleep(450);
+r = await a.tool('get_tree', { nodeId: '10:1' });
+ok(a.txt(r).includes('"Cancel edited"') && !a.txt(r).startsWith('(same as the previous call'), 'text edit is visible immediately without full:true (no stale cache)');
+
+plugin.send({ type: 'set-text', id: 'I10:2;1:1', text: 'Cancel', silent: true }); await sleep(50);
+r = await a.tool('get_tree', { nodeId: '10:1' });
+ok(a.txt(r).startsWith('(same as the previous call'), 'silent change still hits hub cache without full:true');
 r = await a.tool('get_tree', { nodeId: '10:1', full: true });
-ok(a.txt(r).includes('"Cancel"'), 'full:true resends');
+ok(a.txt(r).includes('"Cancel"') && !a.txt(r).includes('"Cancel edited"'), 'full:true bypasses hub cache and resends fresh data');
+
+r = await a.tool('list_frames', { page: 'Cover' });
+ok(a.txt(r).includes('Cover'), 'list_frames caches Cover page');
+plugin.send({ type: 'rename', id: '40:1', name: 'Cover renamed', pageId: '0:2' }); await sleep(450);
+r = await a.tool('list_frames', { page: 'Cover' });
+ok(a.txt(r).includes('Cover renamed'), 'documentchange invalidates cache after edit on unvisited page');
+plugin.send({ type: 'rename', id: '40:1', name: 'Cover', pageId: '0:2' }); await sleep(450);
 
 r = await a.tool('get_css', { nodeId: '10:1', depth: 3 });
 ok(a.txt(r).includes('= same CSS as') || a.txt(r).includes('display: flex'), 'compact get_css');
@@ -258,6 +271,17 @@ const builtNoSecret = await runNode('scripts/build-plugin.mjs', [emptyPluginOut]
 ok(
   builtNoSecret.code !== 0 && builtNoSecret.err.includes('FIG_BRIDGE_SECRET is not set; run the installer'),
   'build-plugin fails when FIG_BRIDGE_SECRET is empty'
+);
+
+const dollarSecret = "sec$&ref$$end$`tail'q";
+const dollarPluginOut = path.join(tmp, 'built-plugin-dollar');
+const builtDollar = await runNode('scripts/build-plugin.mjs', [dollarPluginOut], { FIG_BRIDGE_PORT: '4568', FIG_BRIDGE_SECRET: dollarSecret });
+const builtDollarUi = fs.existsSync(path.join(dollarPluginOut, 'ui.html')) ? fs.readFileSync(path.join(dollarPluginOut, 'ui.html'), 'utf8') : '';
+const extractedSecret = builtDollarUi.match(/const SECRET = '((?:\\.|[^'])*)';/)?.[1];
+const decodedSecret = extractedSecret ? Function(`return '${extractedSecret}';`)() : null;
+ok(
+  builtDollar.code === 0 && decodedSecret === dollarSecret,
+  'build-plugin preserves secret containing $&, $$, $`, and quotes',
 );
 
 const hostFallback = await new Promise(res => {
@@ -470,6 +494,78 @@ ok(
   && fileParsed?.skip === '^$'
   && !fileFallback.err.includes('invalid'),
   'empty values in .env fall back to defaults while ^$ overrides skipPages',
+);
+
+const commentEnvFile = path.join(tmp, 'comments.env');
+fs.writeFileSync(commentEnvFile, 'FIG_BRIDGE_PORT=4123 # inline port comment\nFIG_BRIDGE_SKIP_PAGES="a # b" # trailing comment\nFIG_BRIDGE_SNAPSHOT_SCALE=0.5 # half scale\nFIG_BRIDGE_PREVIEW_MAX=0 # disable preview\n');
+const envForComment = { ...env, FIG_BRIDGE_ENV: commentEnvFile };
+delete envForComment.FIG_BRIDGE_PORT;
+const commentCfg = await new Promise(res => {
+  const c = spawn(
+    'node',
+    ['--input-type=module', '-e', `const { config } = await import(${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}); console.log(JSON.stringify({ port: config.port, skip: config.skipPages, scale: config.snapshotScale, previewMax: config.previewMax }))`],
+    { env: envForComment, cwd: proj },
+  );
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+let commentParsed = null;
+try { commentParsed = JSON.parse(commentCfg.out); } catch {}
+ok(
+  commentCfg.code === 0
+  && commentParsed?.port === 4123
+  && commentParsed?.skip === 'a # b'
+  && commentParsed?.scale === 0.5
+  && commentParsed?.previewMax === 0
+  && !commentCfg.err.includes('invalid'),
+  '.env strips unquoted inline comments, preserves # inside quotes, and accepts valid boundary values',
+);
+
+const badNumsCfg = await new Promise(res => {
+  const c = spawn(
+    'node',
+    ['--input-type=module', '-e', `const { config } = await import(${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}); console.log(JSON.stringify({ port: config.port, timeoutMs: config.timeoutMs, scale: config.snapshotScale, previewMax: config.previewMax, cssDepth: config.snapshotCssDepth, limit: config.snapshotLimit }))`],
+    {
+      env: { ...env, FIG_BRIDGE_PORT: '99999', FIG_BRIDGE_TIMEOUT_MS: '0', FIG_BRIDGE_SNAPSHOT_SCALE: '-1', FIG_BRIDGE_PREVIEW_MAX: '-5', FIG_BRIDGE_SNAPSHOT_CSS_DEPTH: '1.5', FIG_BRIDGE_SNAPSHOT_LIMIT: '-2' },
+      cwd: proj,
+    },
+  );
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+let badNumsParsed = null;
+try { badNumsParsed = JSON.parse(badNumsCfg.out); } catch {}
+ok(
+  badNumsCfg.code === 0
+  && badNumsParsed?.port === 3790
+  && badNumsParsed?.timeoutMs === 120_000
+  && badNumsParsed?.scale === 2
+  && badNumsParsed?.previewMax === 1200
+  && badNumsParsed?.cssDepth === 4
+  && badNumsParsed?.limit === 40
+  && badNumsCfg.err.includes('invalid FIG_BRIDGE_PORT="99999"')
+  && badNumsCfg.err.includes('invalid FIG_BRIDGE_SNAPSHOT_CSS_DEPTH="1.5"'),
+  'out-of-range numeric config values warn and fall back to defaults',
+);
+
+const badPortMcp = mcp('BADPORT', { FIG_BRIDGE_PORT: '99999', FIG_BRIDGE_SECRET: '' });
+let badPortStderr = '';
+badPortMcp.p.stderr.on('data', d => { badPortStderr += d; });
+const badPortInit = await badPortMcp.req('initialize', {});
+const badPortStatus = await badPortMcp.tool('status');
+const badPortExit = new Promise(resolve => badPortMcp.p.once('close', code => resolve(code)));
+badPortMcp.p.stdin.end();
+const badPortCode = await badPortExit;
+ok(
+  badPortInit?.result?.serverInfo?.name === 'fig-bridge'
+  && badPortMcp.txt(badPortStatus).includes('role: error')
+  && badPortStderr.includes('invalid FIG_BRIDGE_PORT="99999"')
+  && badPortCode === 0,
+  'FIG_BRIDGE_PORT=99999 warns and falls back without crashing MCP server, and stdin close exits cleanly',
 );
 
 const configSrc = fs.readFileSync(path.join(root, 'server/config.mjs'), 'utf8');
@@ -776,6 +872,297 @@ const unitCheck = await new Promise(res => {
 });
 const unitOk = unitCheck.code === 0 && unitCheck.out.includes('UNIT_OK');
 ok(unitOk, `snapshot unit & edge-case checks (cssDepth 4, path safety, dup sections, escaping, abort)${unitOk ? '' : `: ${unitCheck.err || unitCheck.out}`}`);
+
+const portHub = await freePort();
+const hubCheck = await new Promise(res => {
+  const hubScript = `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import http from 'node:http';
+    import vm from 'node:vm';
+    import { config } from ${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)};
+    import { Hub } from ${JSON.stringify(new URL('../server/hub.mjs', import.meta.url).href)};
+
+    const secret = config.secret;
+    const headers = { 'X-Fig-Bridge-Secret': secret };
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const pollNext = qs => new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: config.port, method: 'GET', path: '/next?' + qs, headers }, res => {
+        const chunks = [];
+        res.on('data', d => chunks.push(d));
+        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    const openNext = qs => {
+      const req = http.request({ host: '127.0.0.1', port: config.port, method: 'GET', path: '/next?' + qs, headers });
+      req.on('error', () => {});
+      req.end();
+      return req;
+    };
+
+    const hub = new Hub();
+    await hub.start();
+    assert.equal(hub.role, 'leader');
+
+    {
+      const c = hub.clientFor(new URL(hub.base + '/next?client=busy1&file=Busy'));
+      c.lastSeen = Date.now() - 45_000;
+      c.inflight.add('job-x');
+      assert.ok(hub.activeClients().includes(c), 'client with an in-flight job stays active');
+      c.inflight.clear();
+      c.lastSeen = Date.now() - 70_000;
+      assert.ok(!hub.activeClients().includes(c) && !hub.clients.has('busy1'), 'idle stale client is dropped');
+    }
+
+    // 1. UNCACHED bulk/token commands, byte-budget eviction, v-change & dropClient cleanup
+    {
+      let active = true;
+      let v = '1';
+      let treeVal = { text: 'a'.repeat(80) };
+      const worker = (async () => {
+        while (active) {
+          let r;
+          try { r = await pollNext('client=c1&file=CacheApp&page=P1&v=' + v); } catch { break; }
+          if (!active) break;
+          const job = JSON.parse(r.body);
+          if (!job) continue;
+          const val = job.cmd === 'get_tree' ? treeVal : { ok: job.cmd };
+          await fetch(hub.base + '/result?id=' + job.id + '&kind=json', { method: 'POST', headers, body: JSON.stringify(val) });
+        }
+      })();
+      await sleep(100);
+      for (const cmd of ['snapshot_screen', 'snapshot_list', 'export_png', 'export_batch', 'export_section_overview', 'export_svg', 'get_node_json', 'get_tokens', 'resolve_tokens']) {
+        const res = await hub.call(cmd, { nodeId: '1:1' });
+        assert.equal(res.cached, false);
+      }
+      assert.equal(hub.cache.size, 0, 'bulk and token commands are not cached');
+
+      const t1 = await hub.call('get_tree', { nodeId: '1:1' });
+      const t2 = await hub.call('get_tree', { nodeId: '1:1' });
+      assert.equal(t1.cached, false);
+      assert.equal(t2.cached, true);
+      assert.equal(hub.cache.size, 1);
+
+      treeVal = { text: 'b'.repeat(80) };
+      const t3 = await hub.call('get_tree', { nodeId: '1:1' }, undefined, { noCache: true });
+      assert.equal(t3.cached, false);
+      assert.equal(t3.value.text, 'b'.repeat(80));
+
+      hub.maxCacheBytes = 150;
+      await hub.call('get_tree', { nodeId: '1:2' });
+      assert.equal(hub.cache.size, 1, 'byte budget evicts oldest entry');
+      assert.ok(hub.cacheBytes <= 150);
+
+      v = '2';
+      await fetch(hub.base + '/event?client=c1&file=CacheApp&page=P1&v=2', { method: 'POST', headers, body: '{"type":"info"}' });
+      assert.equal(hub.cache.size, 0, 'version advance drops stale cache entries');
+      assert.equal(hub.cacheBytes, 0);
+
+      await hub.call('get_tree', { nodeId: '1:3' });
+      assert.equal(hub.cache.size, 1);
+      active = false;
+      hub.dropClient(hub.clients.get('c1'));
+      assert.equal(hub.cache.size, 0, 'dropClient clears client cache');
+      assert.equal(hub.cacheBytes, 0);
+      await worker;
+    }
+
+    // 2. In-flight job rejects fast on plugin close, selWaiters resolves null
+    {
+      const next1 = pollNext('client=c2&file=DropApp&page=P1&v=1');
+      await sleep(80);
+      const t0 = Date.now();
+      const jobReject = assert.rejects(hub.call('get_tree', { nodeId: '1:1' }), /closed/);
+      const selCall = hub.call('__wait_selection', { timeoutSec: 10 });
+      const first = JSON.parse((await next1).body);
+      assert.equal(first.cmd, 'get_tree');
+      const livePoll = openNext('client=c2&file=DropApp&page=P1&v=1');
+      await sleep(80);
+      livePoll.destroy();
+      await jobReject;
+      const selRes = await selCall;
+      assert.equal(selRes.value, null);
+      assert.ok(Date.now() - t0 < 1500, 'in-flight disconnect rejects well under timeoutMs');
+    }
+
+    // 3. Bad JSON on /result rejects fast with "bad result"
+    {
+      const next1 = pollNext('client=c3&file=BadJson&page=P1&v=1');
+      await sleep(80);
+      const t0 = Date.now();
+      const jobReject = assert.rejects(hub.call('get_tree', { nodeId: '1:1' }), /bad result from plugin/);
+      const job = JSON.parse((await next1).body);
+      const postRes = await fetch(hub.base + '/result?id=' + job.id + '&kind=json', { method: 'POST', headers, body: '{not-json' });
+      assert.equal(postRes.status, 400);
+      await jobReject;
+      assert.ok(Date.now() - t0 < 1500, 'bad JSON rejects fast');
+      hub.dropClient(hub.clients.get('c3'));
+    }
+
+    // 4. Overlapping /next for same client: closing old socket does not drop live client
+    {
+      const oldPoll = openNext('client=c4&file=Overlap&page=P1&v=1');
+      await sleep(80);
+      const newPoll = pollNext('client=c4&file=Overlap&page=P1&v=1');
+      await sleep(80);
+      oldPoll.destroy();
+      await sleep(80);
+      assert.ok(hub.clients.has('c4'), 'closing superseded /next does not drop live client');
+      const callP = hub.call('get_tree', { nodeId: '9:9' });
+      const job = JSON.parse((await newPoll).body);
+      assert.equal(job.cmd, 'get_tree');
+      await fetch(hub.base + '/result?id=' + job.id + '&kind=json', { method: 'POST', headers, body: JSON.stringify({ ok: true }) });
+      const res = await callP;
+      assert.equal(res.value.ok, true);
+      hub.dropClient(hub.clients.get('c4'));
+    }
+
+    // 5. stop() clears selWaiters, and listen() catches synchronous throws
+    {
+      const p = openNext('client=c5&file=StopApp&page=P1&v=1');
+      await sleep(80);
+      const t0 = Date.now();
+      const selP = hub.call('__wait_selection', { timeoutSec: 30 });
+      await sleep(20);
+      assert.equal(hub.clients.get('c5').selWaiters.size, 1);
+      hub.stop();
+      p.destroy();
+      const selR = await selP;
+      assert.equal(selR.value, null);
+      assert.ok(Date.now() - t0 < 1500, 'stop() resolves selWaiters immediately');
+      const origPort = config.port;
+      config.port = 99999;
+      const syncBad = await new Hub().listen();
+      config.port = origPort;
+      assert.equal(syncBad, false, 'listen() catches synchronous ERR_SOCKET_BAD_PORT');
+    }
+
+    // 6. plugin/ui.html direct tests: wait for first info, debounced /event, serialize error, retry once
+    {
+      const uiHtml = fs.readFileSync(${JSON.stringify(path.join(root, 'plugin/ui.html'))}, 'utf8');
+      const uiScript = uiHtml.match(/<script>([\\s\\S]*?)<\\/script>/)[1]
+        .replaceAll('http://localhost:__PORT__', () => 'http://127.0.0.1:9')
+        .replaceAll('__SECRET__', () => 'sec');
+      const calls = [];
+      let failFirstResult = true;
+      let releaseNext;
+      const fakeFetch = async (url, opts) => {
+        calls.push({ url: String(url), opts });
+        if (String(url).includes('/next')) {
+          await new Promise(r => { releaseNext = r; });
+          return { ok: true, status: 200, json: async () => null };
+        }
+        if (String(url).includes('/result') && failFirstResult) {
+          failFirstResult = false;
+          throw new Error('transient');
+        }
+        return { ok: true, status: 204, json: async () => ({}) };
+      };
+      const uiCtx = vm.createContext({
+        document: { getElementById: () => ({ textContent: '' }) },
+        parent: { postMessage() {} },
+        fetch: fakeFetch, URLSearchParams, setTimeout, clearTimeout, encodeURIComponent,
+        Date, Math, String, Number, Object, Array, Promise, Error, JSON, console,
+      });
+      vm.runInContext(uiScript, uiCtx);
+      await sleep(50);
+      assert.equal(calls.length, 0, 'ui.html waits for first info before calling /next');
+      uiCtx.onmessage({ data: { pluginMessage: { type: 'info', file: 'MyFile', key: 'K', page: 'Home', v: '1' } } });
+      await sleep(30);
+      assert.equal(calls.length, 1);
+      assert.ok(calls[0].url.includes('/next?') && calls[0].url.includes('file=MyFile') && calls[0].url.includes('v=1'));
+      uiCtx.onmessage({ data: { pluginMessage: { type: 'info', file: 'MyFile', key: 'K', page: 'Home', v: '2' } } });
+      await sleep(280);
+      assert.ok(calls.some(c => c.url.includes('/event?') && c.url.includes('v=2')), 'later info pushes debounced /event');
+
+      const circ = {}; circ.self = circ;
+      uiCtx.onmessage({ data: { pluginMessage: { type: 'result', id: '99', kind: 'json', value: circ } } });
+      await sleep(450);
+      const resCalls = calls.filter(c => c.url.includes('/result?id=99'));
+      assert.equal(resCalls.length, 2, 'failed POST /result retried once');
+      assert.ok(resCalls[0].url.includes('kind=error') && String(resCalls[0].opts.body).includes('failed to serialize result'));
+    }
+
+    console.log('HUB_OK');
+    process.exit(0);
+  `;
+  const c = spawn('node', ['--input-type=module', '-e', hubScript], { env: { ...env, FIG_BRIDGE_PORT: String(portHub), FIG_BRIDGE_TIMEOUT_MS: '5000' }, cwd: proj });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+const hubOk = hubCheck.code === 0 && hubCheck.out.includes('HUB_OK');
+ok(hubOk, `hub cache, disconnect, bad /result, overlap /next, and ui.html checks${hubOk ? '' : `: ${hubCheck.err || hubCheck.out}`}`);
+
+const portFollow = await freePort();
+const followCheck = await new Promise(res => {
+  const followScript = `
+    import assert from 'node:assert/strict';
+    import http from 'node:http';
+    import { config } from ${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)};
+    import { Hub } from ${JSON.stringify(new URL('../server/hub.mjs', import.meta.url).href)};
+
+    const headers = { 'X-Fig-Bridge-Secret': config.secret };
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const leader = new Hub();
+    await leader.start();
+    assert.equal(leader.role, 'leader');
+
+    let waitSelCalls = 0;
+    const origWaitSel = leader.waitSelection.bind(leader);
+    leader.waitSelection = (...a) => { waitSelCalls++; return origWaitSel(...a); };
+
+    const poll = http.request({ host: '127.0.0.1', port: config.port, method: 'GET', path: '/next?client=f1&file=FollowApp&page=P1&v=1', headers });
+    poll.on('error', () => {});
+    poll.end();
+    await sleep(80);
+
+    const follower = new Hub();
+    await follower.start();
+    assert.equal(follower.role, 'follower');
+
+    // wait_for_selection (1.2s) > config.timeoutMs (300ms): must not take over or retry
+    const ws = await follower.call('__wait_selection', { timeoutSec: 1.2 });
+    assert.equal(ws.value, null);
+    assert.equal(follower.role, 'follower', 'follower did not take over on long wait_for_selection');
+    assert.equal(waitSelCalls, 1, 'follower did not retry long wait_for_selection');
+
+    // TimeoutError on fetch must not trigger takeover
+    const realFetch = globalThis.fetch;
+    let listenCalls = 0;
+    const origListen = follower.listen.bind(follower);
+    follower.listen = (...a) => { listenCalls++; return origListen(...a); };
+    globalThis.fetch = async () => { throw new DOMException('timed out', 'TimeoutError'); };
+    await assert.rejects(follower.rpc('__status', {}), err => err.name === 'TimeoutError');
+    assert.equal(listenCalls, 0, 'TimeoutError does not trigger takeover');
+    assert.equal(follower.role, 'follower');
+    globalThis.fetch = realFetch;
+
+    // Concurrent failover shares one takeover promise (only 1 listen call)
+    poll.destroy();
+    leader.stop();
+    await sleep(50);
+    const [r1, r2] = await Promise.all([follower.status(), follower.status()]);
+    assert.equal(listenCalls, 1, 'concurrent failover calls share a single listen()');
+    assert.equal(follower.role, 'leader');
+    assert.equal(r1.role, 'leader');
+    assert.equal(r2.role, 'leader');
+    follower.stop();
+
+    console.log('FOLLOW_OK');
+    process.exit(0);
+  `;
+  const c = spawn('node', ['--input-type=module', '-e', followScript], { env: { ...env, FIG_BRIDGE_PORT: String(portFollow), FIG_BRIDGE_TIMEOUT_MS: '300' }, cwd: proj });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+const followOk = followCheck.code === 0 && followCheck.out.includes('FOLLOW_OK');
+ok(followOk, `follower long wait_for_selection, TimeoutError non-takeover, and single-promise failover${followOk ? '' : `: ${followCheck.err || followCheck.out}`}`);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures ? `\n${failures} failure(s)` : '\nall tests passed');

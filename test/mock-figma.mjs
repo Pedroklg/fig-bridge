@@ -40,7 +40,8 @@ const mkNode = (o, parent) => {
   n.getMainComponentAsync = async () => (n.type === 'INSTANCE' ? mains[n.main || 'button'] : null);
   n.getStyledTextSegments = () => [{ characters: n.characters, fontName: { family: 'Inter', style: 'Bold' }, fontSize: 12, fills: n.fills }];
   n.findAll = fn => { const out = []; const walk = x => { for (const k of x.children || []) { if (fn(k)) out.push(k); walk(k); } }; walk(n); return out; };
-  n.on = (ev, cb) => { (listeners['page:' + ev] ||= []).push(cb); };
+  n.on = (ev, cb) => { (listeners['page:' + n.id + ':' + ev] ||= []).push(cb); };
+  n.off = (ev, cb) => { const list = listeners['page:' + n.id + ':' + ev]; if (list) { const i = list.indexOf(cb); if (i >= 0) list.splice(i, 1); } };
   return n;
 };
 
@@ -75,14 +76,32 @@ const byId = new Map(); (function idx(n) { byId.set(n.id, n); (n.children || [])
 for (const m of Object.values(mains)) byId.set(m.id, m);
 let selection = [];
 
+let allPagesLoaded = false;
 const ui = { onmessage: null };
+const jsEsc = s => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/</g, '\\x3c').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+const uiHtml = fs.readFileSync(path.join(here, '../plugin/ui.html'), 'utf8');
+const uiScript = uiHtml.match(/<script>([\s\S]*?)<\/script>/)[1]
+  .replaceAll('http://localhost:__PORT__', () => API)
+  .replaceAll('__SECRET__', () => jsEsc(SECRET));
+
+const uiCtx = vm.createContext({
+  document: { getElementById: () => ({ textContent: '' }) },
+  parent: { postMessage: m => { if (m && m.pluginMessage) setTimeout(() => ui.onmessage?.(m.pluginMessage), 0); } },
+  fetch, URLSearchParams, setTimeout, clearTimeout, encodeURIComponent,
+  Date, Math, String, Number, Object, Array, Promise, Error, JSON, console,
+});
+vm.runInContext(uiScript, uiCtx);
+
 const figma = {
   mixed: Symbol('mixed'), root: doc, fileKey: 'TESTFILEKEY', editorType: 'figma',
   get currentPage() { return Object.assign(pages[0], { selection }); },
-  showUI() {}, ui: { postMessage: m => uiReceive(m), set onmessage(fn) { ui.onmessage = fn; } },
-  on(ev, cb) { (listeners[ev] ||= []).push(cb); },
+  showUI() {}, ui: { postMessage: m => setTimeout(() => uiCtx.onmessage?.({ data: { pluginMessage: m } }), 5), set onmessage(fn) { ui.onmessage = fn; } },
+  on(ev, cb) {
+    if (ev === 'documentchange' && !allPagesLoaded) throw new Error('Cannot call figma.on("documentchange") before loadAllPagesAsync()');
+    (listeners[ev] ||= []).push(cb);
+  },
   getNodeByIdAsync: async id => byId.get(id) || null,
-  loadAllPagesAsync: async () => {},
+  loadAllPagesAsync: async () => { allPagesLoaded = true; },
   base64Encode: u8 => Buffer.from(u8).toString('base64'),
   variables: {
     getLocalVariablesAsync: async () => [{ id: 'V1', name: 'Neutral/500', variableCollectionId: 'C1', resolvedType: 'COLOR', valuesByMode: { M1: { r: 0.8, g: 0.8, b: 0.8, a: 1 } } }, { id: 'V2', name: 'Border/default', variableCollectionId: 'C1', resolvedType: 'COLOR', valuesByMode: { M1: { type: 'VARIABLE_ALIAS', id: 'V1' } } }],
@@ -96,28 +115,25 @@ const figma = {
   getLocalEffectStylesAsync: async () => [],
 };
 
-let info = {};
-const client = 'mock' + Math.random().toString(36).slice(2, 6);
-const qs = () => new URLSearchParams({ client, file: info.file || '', key: info.key || '', page: info.page || '', v: info.v || '1' });
-function uiReceive(m) {
-  if (m.type === 'info') info = m;
-  if (m.type === 'selection') fetch(`${API}/event?${qs()}`, { method: 'POST', headers: HEADERS, body: JSON.stringify(m) }).catch(() => {});
-  if (m.type === 'result') fetch(`${API}/result?id=${m.id}&kind=${m.kind}`, { method: 'POST', headers: HEADERS, body: m.kind === 'json' ? JSON.stringify(m.value) : m.value }).catch(() => {});
-}
-
 vm.runInNewContext(fs.readFileSync(path.join(here, '../plugin/code.js'), 'utf8'), { figma, __html__: '', console, Promise, Object, Math, String, Number, Array, DataView, Uint8Array, Map, Set, Error, JSON, Symbol });
+
+function emitChange(pageId) {
+  for (const f of [...(listeners['page:' + pageId + ':nodechange'] || [])]) f();
+  for (const f of [...(listeners.documentchange || [])]) f();
+}
 
 process.on('message', m => {
   if (m === 'select') { selection = [byId.get('10:1')]; (listeners.selectionchange || []).forEach(f => f()); }
-  if (m === 'edit') { (listeners['page:nodechange'] || []).forEach(f => f()); }
-  if (m === 'change-text') { byId.get('I10:2;1:1').characters = 'Cancel now'; (listeners['page:nodechange'] || []).forEach(f => f()); }
+  if (m === 'edit') { emitChange('0:1'); }
+  if (m === 'change-text') { byId.get('I10:2;1:1').characters = 'Cancel now'; emitChange('0:1'); }
+  if (m && typeof m === 'object' && m.type === 'set-text') {
+    const n = byId.get(m.id);
+    if (n) n.characters = m.text;
+    if (!m.silent) emitChange(m.pageId || '0:1');
+  }
+  if (m && typeof m === 'object' && m.type === 'rename') {
+    const n = byId.get(m.id);
+    if (n) n.name = m.name;
+    if (!m.silent) emitChange(m.pageId || '0:2');
+  }
 });
-
-for (;;) {
-  try {
-    const r = await fetch(`${API}/next?${qs()}`, { headers: HEADERS });
-    if (!r.ok) throw new Error(String(r.status));
-    const job = await r.json();
-    if (job) ui.onmessage({ type: 'job', job });
-  } catch { await new Promise(r => setTimeout(r, 300)); }
-}

@@ -28,13 +28,15 @@ fs.mkdirSync(outDir, { recursive: true });
 fs.copyFileSync(path.join(src, 'code.js'), path.join(outDir, 'code.js'));
 fs.writeFileSync(
   path.join(outDir, 'manifest.json'),
-  fs.readFileSync(path.join(src, 'manifest.template.json'), 'utf8').replaceAll('__PORT__', String(port)),
+  fs.readFileSync(path.join(src, 'manifest.template.json'), 'utf8').replaceAll('__PORT__', () => String(port)),
 );
+const uiPath = path.join(outDir, 'ui.html');
 fs.writeFileSync(
-  path.join(outDir, 'ui.html'),
+  uiPath,
   fs.readFileSync(path.join(src, 'ui.html'), 'utf8')
-    .replaceAll('__PORT__', String(port))
-    .replaceAll('__SECRET__', jsEsc(secret)),
+    .replaceAll('__PORT__', () => String(port))
+    .replaceAll('__SECRET__', () => jsEsc(secret)),
   { mode: 0o600 },
 );
+try { fs.chmodSync(uiPath, 0o600); } catch {}
 console.log(`plugin built for port ${port} in ${outDir}`);

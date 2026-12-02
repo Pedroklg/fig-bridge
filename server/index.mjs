@@ -4,7 +4,11 @@ import { Hub } from './hub.mjs';
 import { buildTools } from './tools.mjs';
 
 const hub = new Hub();
-const ready = hub.start();
+const ready = hub.start().catch(e => {
+  hub.role = 'error';
+  hub.error = String(e?.message || e);
+  log(`hub start failed: ${hub.error}`);
+});
 const tools = buildTools(hub);
 const byName = new Map(tools.map(t => [t.name, t]));
 
@@ -32,4 +36,4 @@ async function handle({ id, method, params }) {
 
 readline.createInterface({ input: process.stdin })
   .on('line', line => { let msg; try { msg = JSON.parse(line); } catch { return; } handle(msg).catch(e => log(e.stack)); })
-  .on('close', () => process.exit(0));
+  .on('close', () => { hub.stop(); process.exit(0); });
