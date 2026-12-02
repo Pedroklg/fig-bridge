@@ -37,6 +37,15 @@ if [ "$ASK_TOKEN" = 1 ]; then
   unset TOKEN
   echo "✓ token saved in $ENV_FILE (readable only by your user)"
 fi
+if ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?FIG_BRIDGE_SECRET=.*[^[:space:]"'\'']' "$ENV_FILE"; then
+  SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+  if [ -s "$ENV_FILE" ] && [ "$(tail -c1 "$ENV_FILE" | wc -l)" -eq 0 ]; then
+    printf '\n' >> "$ENV_FILE"
+  fi
+  printf 'FIG_BRIDGE_SECRET=%s\n' "$SECRET" >> "$ENV_FILE"
+  unset SECRET
+  chmod 600 "$ENV_FILE"
+fi
 
 rm -rf "$DEST/plugin"
 FIG_BRIDGE_HOME="$DEST" node "$SRC/scripts/build-plugin.mjs" "$DEST/plugin"
@@ -66,10 +75,13 @@ else
 fi
 
 MANIFEST="$DEST/plugin/manifest.json"
-if [ -n "${WSL_DISTRO_NAME:-}" ]; then
-  MANIFEST="\\\\wsl.localhost\\$WSL_DISTRO_NAME$(printf '%s' "$MANIFEST" | tr '/' '\\')"
-fi
 echo
 echo "Last step, in Figma: Plugins → Development → Import plugin from manifest…"
-echo "  $MANIFEST"
+if [ -n "${WSL_DISTRO_NAME:-}" ]; then
+  WIN_MANIFEST="\\\\wsl.localhost\\$WSL_DISTRO_NAME$(printf '%s' "$MANIFEST" | tr '/' '\\')"
+  echo "  Figma Desktop on Windows: $WIN_MANIFEST"
+  echo "  Figma client inside Linux: $MANIFEST"
+else
+  echo "  $MANIFEST"
+fi
 echo "If you change FIG_BRIDGE_PORT, run the installer again and re-import the plugin in Figma."

@@ -1,5 +1,7 @@
 import { spawn, fork } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,18 +17,29 @@ const freePort = () => new Promise((resolve, reject) => {
   });
 });
 const port = await freePort();
+const secret = crypto.randomBytes(32).toString('hex');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'figbridge-'));
-const env = { ...process.env, FIG_BRIDGE_HOME: tmp, FIG_BRIDGE_OUT: path.join(tmp, 'out'), FIG_BRIDGE_PORT: String(port) };
+const env = { ...process.env, FIG_BRIDGE_HOME: tmp, FIG_BRIDGE_OUT: path.join(tmp, 'out'), FIG_BRIDGE_PORT: String(port), FIG_BRIDGE_SECRET: secret, FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE: '0' };
 let failures = 0;
 const ok = (cond, label) => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${label}`); if (!cond) failures++; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const httpReq = (targetPort, method, reqPath, headers = {}, body = null) => new Promise((resolve, reject) => {
+  let settled = false;
+  const req = http.request({ host: '127.0.0.1', port: targetPort, method, path: reqPath, headers }, res => {
+    const chunks = [];
+    res.on('data', c => chunks.push(c));
+    res.on('end', () => { settled = true; resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }); });
+  });
+  req.on('error', err => { if (!settled) reject(err); });
+  if (body !== null) req.end(body); else req.end();
+});
 
 const proj = path.join(tmp, 'project');
 fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
-function mcp(name) {
-  const p = spawn('node', [path.join(root, 'server/index.mjs')], { env, cwd: proj, stdio: ['pipe', 'pipe', 'pipe'] });
+function mcp(name, extraEnv = {}) {
+  const p = spawn('node', [path.join(root, 'server/index.mjs')], { env: { ...env, ...extraEnv }, cwd: proj, stdio: ['pipe', 'pipe', 'pipe'] });
   const waiting = new Map(); let id = 0;
   readline.createInterface({ input: p.stdout }).on('line', l => { const m = JSON.parse(l); waiting.get(m.id)?.(m); });
   p.stderr.on('data', d => process.env.VERBOSE && process.stderr.write(`[${name}] ${d}`));
@@ -41,10 +54,49 @@ await a.req('initialize', {});
 const list = (await a.req('tools/list')).result.tools.map(t => t.name);
 ok(list.includes('get_tokens') && !list.includes('rest_export_png'), `tools without token: ${list.length} (${list.join(', ')})`);
 
+const noFileExpected = 'no Figma file connected. In Figma Desktop open the file and run Plugins → Development → fig-bridge (keep its window open).';
+let r = await a.tool('status');
+ok(a.txt(r).includes(noFileExpected), 'status shows disconnected-plugin message when no file connected');
+
+const health = await httpReq(port, 'GET', '/health');
+const healthJson = JSON.parse(health.body);
+ok(health.status === 200 && healthJson.name === 'fig-bridge' && typeof healthJson.version === 'string' && Object.keys(healthJson).length === 2, '/health returns 200 { name, version } without secret');
+
+const rpcNoSecret = await httpReq(port, 'POST', '/rpc', {}, JSON.stringify({ cmd: '__status', args: {} }));
+ok(rpcNoSecret.status === 401 && rpcNoSecret.body === 'unauthorized', '/rpc without secret -> 401');
+
+const rpcWrongSecret = await httpReq(port, 'POST', '/rpc', { 'X-Fig-Bridge-Secret': '0'.repeat(secret.length) }, JSON.stringify({ cmd: '__status', args: {} }));
+ok(rpcWrongSecret.status === 401 && rpcWrongSecret.body === 'unauthorized', '/rpc with wrong secret -> 401');
+
+const rpcEvilOrigin = await httpReq(port, 'POST', '/rpc', { 'X-Fig-Bridge-Secret': secret, Origin: 'https://evil.example' }, JSON.stringify({ cmd: '__status', args: {} }));
+ok(rpcEvilOrigin.status === 403, '/rpc with evil Origin and valid secret -> 403');
+
+const optEvilOrigin = await httpReq(port, 'OPTIONS', '/next', { Origin: 'https://evil.example' });
+ok(optEvilOrigin.status === 403 && !optEvilOrigin.headers['access-control-allow-origin'], 'OPTIONS with evil Origin -> 403');
+
+const badHost = await httpReq(port, 'POST', '/rpc', { Host: `evil.example:${port}`, 'X-Fig-Bridge-Secret': secret }, JSON.stringify({ cmd: '__status', args: {} }));
+ok(badHost.status === 403, 'Host: evil.example:<port> -> 403');
+
+const optNull = await httpReq(port, 'OPTIONS', '/next', { Origin: 'null' });
+ok(
+  optNull.status === 204
+  && optNull.headers['access-control-allow-origin'] === '*'
+  && optNull.headers['access-control-allow-private-network'] === 'true'
+  && optNull.headers['access-control-allow-headers'] === 'X-Fig-Bridge-Secret',
+  'OPTIONS from Origin: null -> 204 with CORS and private-network headers',
+);
+
+const bigBody = Buffer.alloc(2 * 1024 * 1024, 'a');
+const bigEvent = await httpReq(port, 'POST', '/event', { 'X-Fig-Bridge-Secret': secret }, bigBody);
+ok(bigEvent.status === 413, '/event with 2 MB body -> 413');
+
+const bigChunked = await httpReq(port, 'POST', '/event', { 'X-Fig-Bridge-Secret': secret, 'Transfer-Encoding': 'chunked' }, bigBody);
+ok(bigChunked.status === 413, '/event with 2 MB chunked body -> 413');
+
 const plugin = fork(path.join(root, 'test/mock-figma.mjs'), { env, silent: true });
 await sleep(800);
 
-let r = await a.tool('status');
+r = await a.tool('status');
 ok(a.txt(r).includes('"design"'), 'status shows connected file');
 
 r = await a.tool('list_frames');
@@ -96,6 +148,7 @@ if (missing.length) console.log('missing:', missing);
 ok(missing.length === 0, 'snapshot: expected files');
 const index = fs.readFileSync(path.join(snapDir, 'INDEX.md'), 'utf8');
 ok(index.includes('Cover (skipped by name)') && index.includes('Discarded prototypes (skipped by name)') && index.includes('Wireframes (skipped by name)') && index.includes('Benchmark (skipped by name)') && index.includes('Referências visuais (skipped by name)') && !index.includes('Hidden'), 'snapshot ignores cover, discarded, wireframes, benchmark, references and hidden frame');
+ok(!index.includes('Button / primary') && !index.includes('Badge'), 'default snapshot INDEX.md excludes loose COMPONENT and INSTANCE');
 const flowsMd = fs.readFileSync(path.join(snapDir, 'flows.md'), 'utf8');
 ok(flowsMd.includes('[Task dialog] "Cancel" (click) → [Task list]'), 'flows.md with resolved destination');
 ok(flowsMd.includes('## Component states') && /"Dialog footer" \(hover\) ×2 · 1 screen/.test(flowsMd) && !flowsMd.split('## Component states')[0].includes('hover'), 'flows.md separates navigation from states and groups repeats');
@@ -138,12 +191,58 @@ ok(
   built.code === 0
   && Boolean(builtManifest?.networkAccess?.devAllowedDomains?.includes('http://localhost:4567'))
   && builtUi.includes('localhost:4567')
+  && builtUi.includes(secret)
   && !builtManifestRaw.includes('__PORT__')
+  && !builtManifestRaw.includes(secret)
   && !builtUi.includes('__PORT__')
+  && !builtUi.includes('__SECRET__')
   && fs.existsSync(path.join(pluginOut, 'code.js'))
   && !fs.existsSync(path.join(pluginOut, 'manifest.template.json')),
-  'build-plugin injects configured port and omits template'
+  'build-plugin injects port and secret into ui.html and omits template'
 );
+
+const emptyPluginOut = path.join(tmp, 'built-plugin-empty');
+const builtNoSecret = await runNode('scripts/build-plugin.mjs', [emptyPluginOut], { FIG_BRIDGE_HOME: path.join(tmp, 'empty-home'), FIG_BRIDGE_SECRET: '' });
+ok(
+  builtNoSecret.code !== 0 && builtNoSecret.err.includes('FIG_BRIDGE_SECRET is not set; run the installer'),
+  'build-plugin fails when FIG_BRIDGE_SECRET is empty'
+);
+
+const hostFallback = await new Promise(res => {
+  const c = spawn('node', ['--input-type=module', '-e', `import { config } from ${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}; console.log(config.host);`], { env: { ...env, FIG_BRIDGE_HOST: '0.0.0.0' }, cwd: proj });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+ok(hostFallback.code === 0 && hostFallback.out.trim() === '127.0.0.1' && hostFallback.err.includes('0.0.0.0'), 'non-loopback FIG_BRIDGE_HOST warns and falls back to 127.0.0.1');
+
+const typesCfg = await new Promise(res => {
+  const c = spawn('node', ['--input-type=module', '-e', `import { config } from ${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}; console.log(JSON.stringify(config.screenTypes));`], { env: { ...env, FIG_BRIDGE_SCREEN_TYPES: ' frame , , component , custom_type ' }, cwd: proj });
+  let out = '';
+  c.stdout.on('data', d => out += d);
+  c.on('close', code => res({ code, out }));
+});
+ok(typesCfg.code === 0 && typesCfg.out.trim() === '["FRAME","COMPONENT","CUSTOM_TYPE"]', 'FIG_BRIDGE_SCREEN_TYPES parses upper-case, trims, drops empty and keeps unknown');
+
+const pickErr = await new Promise(res => {
+  const c = spawn('node', ['--input-type=module', '-e', `import { Hub } from ${JSON.stringify(new URL('../server/hub.mjs', import.meta.url).href)}; try { await new Hub().pickClient(); } catch (e) { console.log(e.message); }`], { env, cwd: proj });
+  let out = '';
+  c.stdout.on('data', d => out += d);
+  c.on('close', code => res({ code, out }));
+});
+ok(pickErr.code === 0 && pickErr.out.trim() === noFileExpected, 'pickClient error uses exact disconnected-plugin sentence');
+
+const portNoSecret = await freePort();
+const noSecretMcp = mcp('NOSEC', { FIG_BRIDGE_HOME: path.join(tmp, 'no-secret-home'), FIG_BRIDGE_PORT: String(portNoSecret), FIG_BRIDGE_SECRET: '' });
+await noSecretMcp.req('initialize', {});
+r = await noSecretMcp.tool('status');
+ok(
+  noSecretMcp.txt(r).includes('role: error')
+  && noSecretMcp.txt(r).includes('FIG_BRIDGE_SECRET is not set. Run the installer again (it generates one) and re-open the plugin.'),
+  'server with empty FIG_BRIDGE_SECRET reports error in status'
+);
+noSecretMcp.p.kill();
 
 const cli = await runNode('server/cli.mjs', ['snapshot', '--force']);
 ok(cli.code === 0 && cli.out.includes('2 screens: 2 new'), `CLI as follower: ${cli.out.split('\n')[1] || cli.out}`);
@@ -160,6 +259,161 @@ ok(
 
 const cliBadSkip = await runNode('server/cli.mjs', ['snapshot', '--skip', '[']);
 ok(cliBadSkip.code !== 0 && cliBadSkip.err.includes('invalid page skip pattern'), 'snapshot validates skip regex before calling plugin');
+
+const cliTypes = await runNode('server/cli.mjs', ['snapshot', '--types', 'FRAME,GROUP,COMPONENT,INSTANCE', '--force']);
+const indexTypes = fs.readFileSync(path.join(snapDir, 'INDEX.md'), 'utf8');
+ok(
+  cliTypes.code === 0
+  && cliTypes.out.includes('6 screens: 6 new')
+  && indexTypes.includes('Button / primary')
+  && indexTypes.includes('Badge')
+  && indexTypes.includes('Settings screen')
+  && indexTypes.includes('Checkbox row')
+  && exists('screens/app/button-primary-50-1/screen.png')
+  && exists('screens/app/badge-50-2/screen.png')
+  && exists('screens/app/settings-screen-50-3/screen.png')
+  && exists('screens/app/checkbox-row-50-4/screen.png'),
+  `CLI --types includes component and instance: ${cliTypes.out.split('\n')[1] || cliTypes.out}`,
+);
+
+const cliDefaultAfter = await runNode('server/cli.mjs', ['snapshot']);
+const indexAfter = fs.readFileSync(path.join(snapDir, 'INDEX.md'), 'utf8');
+ok(
+  cliDefaultAfter.code === 0
+  && cliDefaultAfter.out.includes('2 screens: 0 new, 0 updated, 2 unchanged, 4 removed')
+  && !indexAfter.includes('Button / primary')
+  && !indexAfter.includes('Badge')
+  && !indexAfter.includes('Settings screen')
+  && !indexAfter.includes('Checkbox row')
+  && !exists('screens/app/button-primary-50-1')
+  && !exists('screens/app/badge-50-2')
+  && !exists('screens/app/settings-screen-50-3')
+  && !exists('screens/app/checkbox-row-50-4'),
+  `default snapshot removes previously included non-screen nodes: ${cliDefaultAfter.out.split('\n')[1] || cliDefaultAfter.out}`,
+);
+
+r = await a.tool('snapshot', { types: ['frame', 'group', 'component'] });
+ok(
+  a.txt(r).includes('3 screens: 1 new, 0 updated, 2 unchanged, 0 removed')
+  && fs.readFileSync(path.join(snapDir, 'INDEX.md'), 'utf8').includes('Button / primary')
+  && !fs.readFileSync(path.join(snapDir, 'INDEX.md'), 'utf8').includes('Badge'),
+  'MCP snapshot types param filters screens',
+);
+
+const cliTypesOverride = await runNode('server/cli.mjs', ['snapshot', '--types', 'FRAME,GROUP'], { FIG_BRIDGE_SCREEN_TYPES: 'FRAME,GROUP,COMPONENT' });
+ok(
+  cliTypesOverride.code === 0 && cliTypesOverride.out.includes('2 screens: 0 new, 0 updated, 2 unchanged, 1 removed'),
+  'CLI --types overrides FIG_BRIDGE_SCREEN_TYPES and removes excluded screen',
+);
+
+const cliCompScreen = await runNode('server/cli.mjs', ['snapshot', '--force'], { FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE: '320' });
+const indexCompScreen = fs.readFileSync(path.join(snapDir, 'INDEX.md'), 'utf8');
+ok(
+  cliCompScreen.code === 0
+  && cliCompScreen.out.includes('3 screens: 3 new')
+  && indexCompScreen.includes('Settings screen')
+  && !indexCompScreen.includes('Checkbox row')
+  && !indexCompScreen.includes('Badge')
+  && !indexCompScreen.includes('Button / primary'),
+  `FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE=320 includes large instance only: ${cliCompScreen.out.split('\n')[1] || cliCompScreen.out}`,
+);
+const cliCompRestore = await runNode('server/cli.mjs', ['snapshot']);
+ok(
+  cliCompRestore.code === 0 && cliCompRestore.out.includes('2 screens: 0 new, 0 updated, 2 unchanged, 1 removed'),
+  'restores 2 screens when FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE=0',
+);
+
+const rpcFallback = await httpReq(port, 'POST', '/rpc', { 'X-Fig-Bridge-Secret': secret }, JSON.stringify({ cmd: 'snapshot_list', args: {} }));
+const rpcFallbackJson = JSON.parse(rpcFallback.body);
+const appPage = rpcFallbackJson.data?.find(p => p.name === 'App');
+ok(
+  rpcFallback.status === 200
+  && rpcFallbackJson.ok
+  && appPage?.screens?.length === 3
+  && appPage.screens.some(s => s.id === '50:3')
+  && !appPage.screens.some(s => s.id === '50:1' || s.id === '50:2' || s.id === '50:4'),
+  'plugin snapshot_list falls back to FRAME, GROUP, and large COMPONENT/INSTANCE (>= 320 px) when args omitted',
+);
+
+const rpcMinZero = await httpReq(port, 'POST', '/rpc', { 'X-Fig-Bridge-Secret': secret }, JSON.stringify({ cmd: 'snapshot_list', args: { componentScreenMinSize: 0 } }));
+const rpcMinZeroJson = JSON.parse(rpcMinZero.body);
+ok(
+  rpcMinZero.status === 200 && rpcMinZeroJson.ok && rpcMinZeroJson.data?.find(p => p.name === 'App')?.screens?.length === 2,
+  'plugin snapshot_list disables component screen rule when componentScreenMinSize=0',
+);
+
+const emptyFallback = await new Promise(res => {
+  const c = spawn(
+    'node',
+    ['--input-type=module', '-e', `const { config } = await import(${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}); console.log(JSON.stringify({ out: config.out, scale: config.snapshotScale, skip: config.skipPages, types: config.screenTypes }))`],
+    {
+      env: {
+        ...env,
+        FIG_BRIDGE_HOME: path.join(tmp, 'empty-env-home'),
+        FIG_BRIDGE_OUT: '',
+        FIG_BRIDGE_SNAPSHOT_SCALE: '',
+        FIG_BRIDGE_SKIP_PAGES: '  ',
+        FIG_BRIDGE_SCREEN_TYPES: '',
+      },
+      cwd: proj,
+    },
+  );
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+let emptyParsed = null;
+try { emptyParsed = JSON.parse(emptyFallback.out); } catch {}
+ok(
+  emptyFallback.code === 0
+  && Boolean(emptyParsed?.out?.endsWith('figma-exports'))
+  && emptyParsed?.scale === 2
+  && emptyParsed?.skip === 'capa|cover|thumbnail|descartad|discard|archiv|deprecat|lixeira|trash|rascunho|draft|wireframe|bench|refer[eê]nc|inspira|moodboard'
+  && JSON.stringify(emptyParsed?.types) === '["FRAME","GROUP"]'
+  && !emptyFallback.err.includes('invalid'),
+  'empty or whitespace env values fall back to defaults without invalid warning',
+);
+
+const emptyEnvFile = path.join(tmp, 'empty-values.env');
+fs.writeFileSync(emptyEnvFile, 'FIG_BRIDGE_OUT=\nFIG_BRIDGE_SNAPSHOT_SCALE="  "\nFIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE=\nFIG_BRIDGE_SKIP_PAGES=^$\n');
+const envWithoutMin = { ...env, FIG_BRIDGE_ENV: emptyEnvFile };
+delete envWithoutMin.FIG_BRIDGE_OUT;
+delete envWithoutMin.FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE;
+const fileFallback = await new Promise(res => {
+  const c = spawn(
+    'node',
+    ['--input-type=module', '-e', `const { config } = await import(${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}); console.log(JSON.stringify({ out: config.out, scale: config.snapshotScale, minSize: config.componentScreenMinSize, skip: config.skipPages }))`],
+    { env: envWithoutMin, cwd: proj },
+  );
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+let fileParsed = null;
+try { fileParsed = JSON.parse(fileFallback.out); } catch {}
+ok(
+  fileFallback.code === 0
+  && Boolean(fileParsed?.out?.endsWith('figma-exports'))
+  && fileParsed?.scale === 2
+  && fileParsed?.minSize === 320
+  && fileParsed?.skip === '^$'
+  && !fileFallback.err.includes('invalid'),
+  'empty values in .env fall back to defaults while ^$ overrides skipPages',
+);
+
+const configSrc = fs.readFileSync(path.join(root, 'server/config.mjs'), 'utf8');
+const envExample = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
+const configKeys = [...configSrc.matchAll(/(?:get|num)\('([A-Z_]+)'/g)].map(m => m[1]);
+const missingEnvKeys = configKeys.filter(k => !new RegExp(`^#?\\s*${k}=`, 'm').test(envExample));
+ok(
+  configKeys.length > 0
+  && missingEnvKeys.length === 0
+  && !/^\s*(?:export\s+)?FIG_BRIDGE_SECRET=.*[^\s"']/m.test(envExample)
+  && /^FIGMA_TOKEN=$/m.test(envExample),
+  `.env.example covers all config keys (${configKeys.length}) and preserves installer patterns`,
+);
 
 const plugin2 = fork(path.join(root, 'test/mock-figma.mjs'), { env: { ...env, FILE_NAME: 'other file' }, silent: true });
 await sleep(800);
@@ -180,7 +434,7 @@ const port2 = await freePort();
 const cliHome = path.join(tmp, 'cli-leader-home');
 const cliProj = path.join(tmp, 'cli-leader-proj');
 fs.mkdirSync(path.join(cliProj, '.git'), { recursive: true });
-const cliEnv = { ...process.env, FIG_BRIDGE_HOME: cliHome, FIG_BRIDGE_OUT: path.join(cliHome, 'out'), FIG_BRIDGE_PORT: String(port2) };
+const cliEnv = { ...process.env, FIG_BRIDGE_HOME: cliHome, FIG_BRIDGE_OUT: path.join(cliHome, 'out'), FIG_BRIDGE_PORT: String(port2), FIG_BRIDGE_SECRET: secret, FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE: '0' };
 const plugin3 = fork(path.join(root, 'test/mock-figma.mjs'), { env: cliEnv, silent: true });
 const cliLeader = await new Promise(resolve => {
   const c = spawn('node', [path.join(root, 'server/cli.mjs'), 'snapshot'], { env: cliEnv, cwd: cliProj });

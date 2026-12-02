@@ -145,8 +145,6 @@ async function tokenValue(v, type, names) {
   return String(v);
 }
 
-const SCREEN_TYPES = ['FRAME', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE', 'GROUP'];
-
 function fnv(str) {
   let h = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
@@ -219,10 +217,14 @@ const handlers = {
   async get_css({ nodeId, depth, includeHidden }) { return cssTree(await node(nodeId), 0, depth == null ? 2 : depth, !!includeHidden, []); },
   async get_node_json({ nodeId }) { return (await node(nodeId)).exportAsync({ format: 'JSON_REST_V1' }); },
 
-  async snapshot_list({ pages, skipPattern }) {
+  async snapshot_list({ pages, skipPattern, screenTypes, componentScreenMinSize }) {
     await loadPages();
     const skip = skipPattern ? new RegExp(skipPattern, 'i') : null;
     const only = pages && pages.length ? pages.map(p => p.toLowerCase()) : null;
+    const rawTypes = Array.isArray(screenTypes) ? screenTypes.map(t => String(t).trim().toUpperCase()).filter(Boolean) : [];
+    const types = rawTypes.length ? rawTypes : ['FRAME', 'GROUP'];
+    const minSize = typeof componentScreenMinSize === 'number' && Number.isFinite(componentScreenMinSize) ? componentScreenMinSize : 320;
+    const isScreen = n => types.includes(n.type) || ((n.type === 'COMPONENT' || n.type === 'INSTANCE') && minSize > 0 && Math.min(n.width, n.height) >= minSize);
     const out = [];
     for (const page of figma.root.children) {
       const entry = { id: page.id, name: page.name, sections: [], screens: [] };
@@ -231,8 +233,8 @@ const handlers = {
         if (!top.visible) continue;
         if (top.type === 'SECTION') {
           entry.sections.push({ id: top.id, name: top.name, w: Math.round(top.width), h: Math.round(top.height) });
-          for (const k of top.children) if (k.visible && SCREEN_TYPES.includes(k.type)) entry.screens.push(Object.assign(brief(k), { section: top.name, hash: await screenHash(k) }));
-        } else if (SCREEN_TYPES.includes(top.type)) {
+          for (const k of top.children) if (k.visible && isScreen(k)) entry.screens.push(Object.assign(brief(k), { section: top.name, hash: await screenHash(k) }));
+        } else if (isScreen(top)) {
           entry.screens.push(Object.assign(brief(top), { hash: await screenHash(top) }));
         }
       }

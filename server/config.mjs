@@ -6,6 +6,7 @@ export const VERSION = '0.5.0';
 export const log = (...parts) => process.stderr.write(`[fig-bridge] ${parts.join(' ')}\n`);
 
 const home = process.env.FIG_BRIDGE_HOME || path.join(os.homedir(), '.fig-bridge');
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 function readEnvFile(file) {
   if (!fs.existsSync(file)) return {};
@@ -18,28 +19,44 @@ function readEnvFile(file) {
   return values;
 }
 
+export const parseScreenTypes = raw => (Array.isArray(raw) ? raw : String(raw ?? '').split(','))
+  .map(s => String(s).trim().toUpperCase())
+  .filter(Boolean);
+
 const fileEnv = readEnvFile(process.env.FIG_BRIDGE_ENV || path.join(home, '.env'));
-const get = (key, fallback) => process.env[key] ?? fileEnv[key] ?? fallback;
+const present = v => (v !== undefined && String(v).trim() !== '' ? v : undefined);
+const get = (key, fallback) => present(process.env[key]) ?? present(fileEnv[key]) ?? fallback;
 const num = (key, fallback) => {
   const raw = get(key, fallback);
-  const n = typeof raw === 'number' ? raw : String(raw).trim() === '' ? NaN : Number(raw);
+  const n = typeof raw === 'number' ? raw : Number(raw);
   if (Number.isFinite(n)) return n;
   log(`invalid ${key}=${JSON.stringify(raw)}; using default ${fallback}`);
   return fallback;
 };
 
+const host = () => {
+  const raw = String(get('FIG_BRIDGE_HOST', '127.0.0.1')).trim();
+  const normalized = raw.toLowerCase();
+  if (LOOPBACK_HOSTS.has(normalized)) return normalized;
+  log(`non-loopback FIG_BRIDGE_HOST=${JSON.stringify(raw)} is not allowed; using 127.0.0.1`);
+  return '127.0.0.1';
+};
+
 export const config = {
   home,
   port: num('FIG_BRIDGE_PORT', 3790),
-  host: get('FIG_BRIDGE_HOST', '127.0.0.1'),
+  host: host(),
+  secret: String(get('FIG_BRIDGE_SECRET', '')).trim(),
   out: path.resolve(get('FIG_BRIDGE_OUT', path.join(process.cwd(), 'figma-exports'))),
   timeoutMs: num('FIG_BRIDGE_TIMEOUT_MS', 120_000),
   maxText: num('FIG_BRIDGE_MAX_TEXT', 20_000),
   previewMax: num('FIG_BRIDGE_PREVIEW_MAX', 1200),
-  dedupe: get('FIG_BRIDGE_DEDUPE', '1') !== '0',
-  figmaToken: get('FIGMA_TOKEN', ''),
+  dedupe: String(get('FIG_BRIDGE_DEDUPE', '1')).trim() !== '0',
+  figmaToken: String(get('FIGMA_TOKEN', '')).trim(),
   restCacheHours: num('FIG_BRIDGE_REST_CACHE_HOURS', 24),
   skipPages: get('FIG_BRIDGE_SKIP_PAGES', 'capa|cover|thumbnail|descartad|discard|archiv|deprecat|lixeira|trash|rascunho|draft|wireframe|bench|refer[eê]nc|inspira|moodboard'),
+  screenTypes: parseScreenTypes(get('FIG_BRIDGE_SCREEN_TYPES', 'FRAME,GROUP')),
+  componentScreenMinSize: num('FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE', 320),
   snapshotScale: num('FIG_BRIDGE_SNAPSHOT_SCALE', 2),
   snapshotCssDepth: num('FIG_BRIDGE_SNAPSHOT_CSS_DEPTH', 2),
   snapshotLimit: num('FIG_BRIDGE_SNAPSHOT_LIMIT', 40),

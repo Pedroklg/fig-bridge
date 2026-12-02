@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
-import { config } from './config.mjs';
+import { config, parseScreenTypes } from './config.mjs';
 import { save, safeName, kb } from './files.mjs';
 import { treeText, cssText, framesText, nodesText, tokensText } from './format.mjs';
+import { NO_FILE_MSG } from './hub.mjs';
 import { restEnabled, parseFigmaUrl, restImage, restNodes, restToTree } from './rest.mjs';
 import { snapshot, snapshotSummary } from './snapshot.mjs';
 
@@ -40,7 +41,7 @@ export function buildTools(hub) {
       inputSchema: schema(),
       run: async () => {
         const s = await hub.status();
-        const files = s.files?.length ? s.files.map(f => `"${f.file}" (page "${f.page}")`).join(', ') : 'none: open the fig-bridge plugin in Figma Desktop';
+        const files = s.files?.length ? s.files.map(f => `"${f.file}" (page "${f.page}")`).join(', ') : NO_FILE_MSG;
         return text([`role: ${hub.role}${s.error ? ` (error: ${s.error})` : ''}`, `files: ${files}`, `output: ${config.out}`, `REST: ${restEnabled() ? 'on (token in .env)' : 'off'}`].join('\n'));
       },
     },
@@ -137,13 +138,17 @@ export function buildTools(hub) {
       name: 'snapshot', description: 'Create or update .figma/<file>/ in the project: screens (PNG, tree, CSS), tokens, components, and flows. Incremental; returns a summary only.',
       inputSchema: schema({
         pages: { type: 'array', items: { type: 'string' }, description: 'Only pages whose name contains one of these terms' },
+        types: { type: 'array', items: { type: 'string' }, description: `Node types treated as screens (default: ${config.screenTypes.join(', ')})` },
         force: { type: 'boolean', default: false, description: 'Rebuild everything from scratch' },
         scale: { type: 'number', default: config.snapshotScale, description: 'PNG scale (default from config)' },
         json: { type: 'boolean', default: false, description: 'Save node.json per screen (large; only for measure)' },
         icons: { type: 'boolean', default: false, description: 'Export used icons to icons/*.svg' },
         limit: { type: 'number', default: config.snapshotLimit, description: 'Max screens rebuilt per call (default from config); call again to continue' },
       }),
-      run: async a => text(snapshotSummary(await snapshot(hub, { file: a.file, pages: a.pages, force: a.force, scale: a.scale || config.snapshotScale, json: !!a.json, icons: !!a.icons, limit: a.limit || config.snapshotLimit }))),
+      run: async a => {
+        const types = a.types ? parseScreenTypes(a.types) : undefined;
+        return text(snapshotSummary(await snapshot(hub, { file: a.file, pages: a.pages, screenTypes: types?.length ? types : undefined, force: a.force, scale: a.scale || config.snapshotScale, json: !!a.json, icons: !!a.icons, limit: a.limit || config.snapshotLimit })));
+      },
     },
   ];
 

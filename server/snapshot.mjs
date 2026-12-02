@@ -19,7 +19,7 @@ function ensureGitignore(root) {
 }
 
 export async function snapshot(hub, opts = {}) {
-  const { file, pages, skipPattern = config.skipPages, force = false, scale = config.snapshotScale, json = false, icons = false, cssDepth = config.snapshotCssDepth, overview = true, limit = Infinity, root = process.cwd() } = opts;
+  const { file, pages, skipPattern = config.skipPages, screenTypes = config.screenTypes, componentScreenMinSize = config.componentScreenMinSize, force = false, scale = config.snapshotScale, json = false, icons = false, cssDepth = config.snapshotCssDepth, overview = true, limit = Infinity, root = process.cwd() } = opts;
   if (skipPattern) {
     try { new RegExp(skipPattern, 'i'); }
     catch (e) { throw new Error(`invalid page skip pattern: ${e.message}`); }
@@ -38,7 +38,7 @@ export async function snapshot(hub, opts = {}) {
   fs.rmSync(path.join(base, 'telas'), { recursive: true, force: true });
   if (force) fs.rmSync(path.join(base, 'screens'), { recursive: true, force: true });
 
-  const listing = (await hub.call('snapshot_list', { pages, skipPattern }, file)).value;
+  const listing = (await hub.call('snapshot_list', { pages, skipPattern, screenTypes, componentScreenMinSize }, file)).value;
   const all = [];
   for (const page of listing) {
     if (page.skipped) { manifest.skippedPages.push(`${page.name} (${page.skipped})`); continue; }

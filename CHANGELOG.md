@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Security
+- Require a per-install shared secret (`FIG_BRIDGE_SECRET`, sent in `X-Fig-Bridge-Secret` and verified with `crypto.timingSafeEqual`) on every local HTTP endpoint except `/health` and `OPTIONS`. Installers generate a 32-byte random hex secret in `~/.fig-bridge/.env` when missing, `scripts/build-plugin.mjs` injects it into `plugin/ui.html`, and the server enters `error` role if it is unset.
+- Allow only the `X-Fig-Bridge-Secret` header in CORS (plus `Access-Control-Allow-Private-Network` for the preflight), rejecting requests whose `Origin` header is present and not literally `null` (403).
+- Validate the `Host` header against loopback addresses on the configured port (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`) to prevent DNS rebinding (403).
+- Enforce request body size limits (`readBody` aborts with 413): 1 MB on `/event` and `/rpc`, 512 MB on `/result`.
+- Restrict `FIG_BRIDGE_HOST` to loopback addresses (`127.0.0.1`, `localhost`, `::1`), logging a warning and falling back to `127.0.0.1` otherwise.
+
+### Changed
+- README shortened; reference material moved to `docs/` (`install.md`, `snapshot.md`, `security.md`, `fidelity.md`, `troubleshooting.md`).
+- `scripts/install.sh` under WSL now also prints the Linux manifest path (`/home/<user>/.fig-bridge/plugin/manifest.json`) alongside the `\\wsl.localhost\...` path for Figma Desktop on Windows.
+- Snapshot now treats only `FRAME` and `GROUP` nodes as screens by default, plus top-level `COMPONENT` and `INSTANCE` nodes whose smaller side is at least `FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE` px (default `320`; `0` disables). Smaller loose `COMPONENT`/`INSTANCE` and `COMPONENT_SET` nodes are ignored unless configured via `FIG_BRIDGE_SCREEN_TYPES`, CLI `--types <A,B>`, or the MCP `snapshot` tool's `types` parameter.
+- Missing, empty, or whitespace-only values in `.env` or environment variables now fall back to defaults without numeric parse warnings (use `^$` for `FIG_BRIDGE_SKIP_PAGES` to skip no pages).
+- Reorganized `.env.example` into grouped sections with every configuration variable commented out with its default value (except `FIGMA_TOKEN=`).
+- Clarified the disconnected-plugin message returned by `status` and `pickClient` to instruct opening the file in Figma Desktop and keeping the plugin window open.
+
 ## [0.5.0] - 2026-12-01
 
 ### Added
