@@ -2,36 +2,47 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.mjs';
+import { parseFigmaUrl as parseUrl } from './figma-url.mjs';
 
 const API = 'https://api.figma.com/v1';
 const cacheDir = () => path.join(config.home, 'rest-cache');
 
 export const restEnabled = () => Boolean(config.figmaToken);
 
-export function parseFigmaUrl(url = '') {
-  const file = url.match(/figma\.com\/(?:file|design|proto|board|make)\/([A-Za-z0-9]+)/);
-  const node = url.match(/node-id=(\d+)(?:-|:|%3A)(\d+)/i);
-  return { fileKey: file?.[1], nodeId: node ? `${node[1]}:${node[2]}` : undefined };
+export function tryParseFigmaUrl(url = '') {
+  try {
+    const { key, nodeId } = parseUrl(url);
+    return { fileKey: key, nodeId };
+  } catch {
+    return { fileKey: undefined, nodeId: undefined };
+  }
 }
 
 async function get(target, binary = false) {
   const file = path.join(cacheDir(), crypto.createHash('sha1').update(target).digest('hex') + (binary ? '.bin' : '.json'));
   if (fs.existsSync(file) && Date.now() - fs.statSync(file).mtimeMs < config.restCacheHours * 3_600_000) {
-    return { data: binary ? fs.readFileSync(file) : JSON.parse(fs.readFileSync(file, 'utf8')), cached: true };
+    try {
+      return { data: binary ? fs.readFileSync(file) : JSON.parse(fs.readFileSync(file, 'utf8')), cached: true };
+    } catch {}
   }
   const external = target.startsWith('http');
   let r;
   try {
     r = await fetch(external ? target : API + target, { headers: external ? {} : { 'X-Figma-Token': config.figmaToken }, signal: AbortSignal.timeout(60_000) });
   } catch (e) {
+    if (external) throw new Error(`cannot download Figma image (${e.cause?.code || e.message})`);
     throw new Error(`cannot reach api.figma.com (${e.cause?.code || e.message}). Behind a proxy, start with NODE_USE_ENV_PROXY=1.`);
   }
   if (r.status === 429) {
+    if (external) throw new Error(`image download failed (429): ${(await r.text()).slice(0, 200)}`);
     const hours = (Number(r.headers.get('retry-after') || 0) / 3600).toFixed(1);
     throw new Error(`429: Figma REST API rate limit reached (type ${r.headers.get('x-figma-rate-limit-type') || '?'}, plan ${r.headers.get('x-figma-plan-tier') || '?'}). Retry after ~${hours} h. Not retried automatically; repeated calls also count.`);
   }
-  if (r.status === 403) throw new Error('403: invalid or expired token, or no access to this file. Check FIGMA_TOKEN in ~/.fig-bridge/.env.');
-  if (!r.ok) throw new Error(`REST ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  if (r.status === 403) {
+    if (external) throw new Error('image download failed (403): signed S3 URL rejected or expired');
+    throw new Error('403: invalid or expired token, or no access to this file. Check FIGMA_TOKEN in ~/.fig-bridge/.env.');
+  }
+  if (!r.ok) throw new Error(`${external ? 'image download' : 'REST'} ${r.status}: ${(await r.text()).slice(0, 200)}`);
   const data = binary ? Buffer.from(await r.arrayBuffer()) : await r.json();
   fs.mkdirSync(cacheDir(), { recursive: true });
   fs.writeFileSync(file, binary ? data : JSON.stringify(data));

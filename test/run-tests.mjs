@@ -158,8 +158,14 @@ ok(a.txt(r).includes('refs') && a.txt(r).includes('9:9: error'), 'export_batch w
 r = await a.tool('export_batch', { nodeIds: ['10:1'], folder: '..' });
 ok(fs.existsSync(path.join(env.FIG_BRIDGE_OUT, '_', '10_1@2x.png')) && !fs.existsSync(path.join(tmp, '10_1@2x.png')), 'export_batch folder ".." stays inside output dir');
 
+r = await a.tool('export_batch', { nodeIds: [] });
+ok(r.isError && a.txt(r).includes('non-empty nodeIds'), 'export_batch rejects empty nodeIds');
+
 r = await a.tool('export_svg', { url: 'https://www.figma.com/design/TESTKEY0/x?node-id=10-1' });
 ok(a.txt(r).includes('<svg id="10:1"/>'), 'export_svg via url');
+
+r = await a.tool('export_svg', { url: 'https://www.figma.com/design/TESTKEY0/x?node-id=I10-2%3B1-3' });
+ok(a.txt(r).includes('<svg id="I10:2;1:3"/>'), 'export_svg supports encoded instance node-id');
 
 r = await a.tool('get_tokens');
 ok(a.txt(r).includes('Border/default [color]: → Neutral/500') && a.txt(r).includes('Body/12: Inter Regular 12 lh130%'), 'get_tokens with alias and styles');
@@ -351,8 +357,32 @@ ok(
 );
 const cliScaleFinish = await runNode('server/cli.mjs', ['snapshot', '--scale', '1']);
 ok(cliScaleFinish.code === 0 && cliScaleFinish.out.includes('1 updated') && cliScaleFinish.out.includes('1 unchanged'), 'subsequent --scale 1 updates remaining screen');
-const cliScaleSkip = await runNode('server/cli.mjs', ['snapshot', '--scale', '1']);
-ok(cliScaleSkip.code === 0 && cliScaleSkip.out.includes('2 unchanged'), 'repeated --scale 1 skips unchanged screens');
+const cliScaleSkip = await runNode('server/cli.mjs', ['snapshot', '--scale=1']);
+ok(cliScaleSkip.code === 0 && cliScaleSkip.out.includes('2 unchanged'), 'repeated --scale=1 skips unchanged screens');
+
+const cliNoCmd = await runNode('server/cli.mjs', []);
+ok(cliNoCmd.code === 1 && cliNoCmd.out.includes('usage:'), 'CLI without subcommand prints usage and exits 1');
+
+const cliHelp = await runNode('server/cli.mjs', ['--help']);
+ok(cliHelp.code === 0 && cliHelp.out.includes('usage:'), 'CLI --help prints usage and exits 0');
+
+const cliSubHelp = await runNode('server/cli.mjs', ['snapshot', '-h']);
+ok(cliSubHelp.code === 0 && cliSubHelp.out.includes('usage:'), 'CLI snapshot -h prints usage and exits 0');
+
+const cliUnknownFlag = await runNode('server/cli.mjs', ['snapshot', '--unknown']);
+ok(cliUnknownFlag.code === 1 && cliUnknownFlag.err.length > 0, 'CLI snapshot unknown flag exits 1 with message');
+
+const cliMissingVal = await runNode('server/cli.mjs', ['snapshot', '--file', '--force']);
+ok(cliMissingVal.code === 1 && cliMissingVal.err.length > 0, 'CLI snapshot --file --force errors');
+
+const cliMissingEnd = await runNode('server/cli.mjs', ['snapshot', '--file']);
+ok(cliMissingEnd.code === 1 && cliMissingEnd.err.length > 0, 'CLI snapshot trailing --file without value errors');
+
+r = await a.tool('snapshot', { limit: 0, force: true });
+ok(a.txt(r).includes('0 new') && a.txt(r).includes('2 pending'), 'MCP snapshot limit:0 runs list-only instead of defaulting to 40');
+
+r = await a.tool('snapshot', { scale: -1 });
+ok(r.isError && a.txt(r).includes('invalid scale'), 'MCP snapshot validates negative scale');
 
 const cli = await runNode('server/cli.mjs', ['snapshot', '--force']);
 ok(cli.code === 0 && cli.out.includes('2 screens: 2 new'), `CLI as follower: ${cli.out.split('\n')[1] || cli.out}`);
@@ -600,11 +630,18 @@ ok(
 
 const urlTests = await new Promise(res => {
   const script = `
-    import { parseFigmaUrl } from ${JSON.stringify(new URL('../server/figma-app.mjs', import.meta.url).href)};
+    import { parseFigmaUrl } from ${JSON.stringify(new URL('../server/figma-url.mjs', import.meta.url).href)};
+    import { parseOpenUrl } from ${JSON.stringify(new URL('../server/figma-app.mjs', import.meta.url).href)};
+    import { tryParseFigmaUrl } from ${JSON.stringify(new URL('../server/rest.mjs', import.meta.url).href)};
     const out = {
       design: parseFigmaUrl('https://www.figma.com/design/ABC123def/My-App?node-id=10-20&t=xyz'),
-      file: parseFigmaUrl('https://www.figma.com/file/XYZ789/Legacy?node-id=1-2'),
+      file: parseFigmaUrl('https://www.figma.com/file/XYZ789/Legacy?node-id=1:2'),
       proto: parseFigmaUrl('https://www.figma.com/proto/P999/Flow?node-id=3-4&scaling=min-zoom'),
+      board: parseFigmaUrl('https://www.figma.com/board/B123/Jam?node-id=5-6'),
+      instEncoded: parseFigmaUrl('https://www.figma.com/design/ABC123def/My-App?node-id=I10-2%3B1-3'),
+      instColon: parseFigmaUrl('https://www.figma.com/design/ABC123def/My-App?node-id=I10:2;1:3'),
+      restInst: tryParseFigmaUrl('https://www.figma.com/design/ABC123def/My-App?node-id=I10-2%3B1-3'),
+      restInvalid: tryParseFigmaUrl('not-a-url'),
       errors: [],
     };
     for (const bad of [
@@ -613,7 +650,7 @@ const urlTests = await new Promise(res => {
       'https://example.com/design/ABC123/NotFigma',
       'not-a-url',
     ]) {
-      try { parseFigmaUrl(bad); out.errors.push(null); } catch (e) { out.errors.push(e.message); }
+      try { parseOpenUrl(bad); out.errors.push(null); } catch (e) { out.errors.push(e.message); }
     }
     console.log(JSON.stringify(out));
   `;
@@ -627,18 +664,31 @@ let parsedUrls = null;
 try { parsedUrls = JSON.parse(urlTests.out); } catch {}
 ok(
   urlTests.code === 0
+  && parsedUrls?.design?.kind === 'design'
   && parsedUrls?.design?.url === 'https://www.figma.com/design/ABC123def/My-App?node-id=10-20&t=xyz'
   && parsedUrls?.design?.key === 'ABC123def'
+  && parsedUrls?.design?.nodeId === '10:20'
   && parsedUrls?.design?.converted === false
-  && parsedUrls?.file?.url === 'https://www.figma.com/file/XYZ789/Legacy?node-id=1-2'
+  && parsedUrls?.file?.kind === 'file'
   && parsedUrls?.file?.key === 'XYZ789'
+  && parsedUrls?.file?.nodeId === '1:2'
   && parsedUrls?.file?.converted === false
+  && parsedUrls?.proto?.kind === 'proto'
   && parsedUrls?.proto?.url === 'https://www.figma.com/design/P999/Flow?node-id=3-4&scaling=min-zoom'
   && parsedUrls?.proto?.key === 'P999'
+  && parsedUrls?.proto?.nodeId === '3:4'
   && parsedUrls?.proto?.converted === true
+  && parsedUrls?.board?.kind === 'board'
+  && parsedUrls?.board?.key === 'B123'
+  && parsedUrls?.board?.nodeId === '5:6'
+  && parsedUrls?.instEncoded?.nodeId === 'I10:2;1:3'
+  && parsedUrls?.instColon?.nodeId === 'I10:2;1:3'
+  && parsedUrls?.restInst?.fileKey === 'ABC123def'
+  && parsedUrls?.restInst?.nodeId === 'I10:2;1:3'
+  && parsedUrls?.restInvalid?.fileKey === undefined
   && parsedUrls?.errors?.length === 4
   && parsedUrls.errors.every(e => typeof e === 'string' && e.length > 0),
-  'parseFigmaUrl keeps design/file, converts proto preserving query/node-id, and rejects board/slides/non-figma',
+  'parseFigmaUrl parses design/file/proto/board and instance/encoded node IDs; parseOpenUrl rejects board/slides/non-figma',
 );
 
 const cliOpenBadUrl = await runNode('server/cli.mjs', ['open', 'https://www.figma.com/board/B123/Jam']);
@@ -661,6 +711,28 @@ r = await a.tool('get_selection');
 ok(a.txt(r).includes('there are 2 files connected'), 'asks for "file" when two files are connected');
 r = await a.tool('get_selection', { file: 'design' });
 ok(a.txt(r).includes('Task dialog'), 'selects file by name');
+
+r = await a.tool('get_tokens', { file: 'design', full: true });
+const tokDesign1 = a.txt(r);
+r = await a.tool('get_tokens', { file: 'design' });
+const tokDesign2 = a.txt(r);
+r = await a.tool('get_tokens', { file: 'other file' });
+const tokOther = a.txt(r);
+ok(
+  tokDesign1.includes('Border/default')
+  && tokDesign2.startsWith('(same as the previous call')
+  && tokOther.includes('Border/default')
+  && !tokOther.startsWith('(same as the previous call'),
+  'dedupe is scoped per connected file (does not suppress identical tokens on a second file)',
+);
+
+const cliFileFilter = await runNode('server/cli.mjs', ['snapshot', '--file', 'other file', '--limit=0']);
+ok(
+  cliFileFilter.code === 0
+  && fs.existsSync(path.join(proj, '.figma', 'other-file', 'INDEX.md'))
+  && cliFileFilter.out.includes('2 pending'),
+  'CLI snapshot honors --file when multiple files are connected and supports --limit=0',
+);
 
 a.p.kill(); await sleep(500);
 r = await b.tool('status');
@@ -1406,6 +1478,21 @@ const perfCheck = await new Promise(res => {
     assert.equal(h1.criteriaCalls.length, 1, 'find_nodes with type used findAllWithCriteria and stopped after page 1');
     assert.deepEqual([...h1.criteriaCalls[0].types], ['TEXT']);
 
+    // Shared text/effect style formatting in get_tokens and resolve_tokens (0.1px lh rounding)
+    h1.figma.getStyleByIdAsync = async id => {
+      if (id === 'TS:1') return { type: 'TEXT', name: 'H1', fontName: { family: 'Inter', style: 'Bold' }, fontSize: 18, lineHeight: { unit: 'PIXELS', value: 22.5 } };
+      if (id === 'ES:1') return { type: 'EFFECT', name: 'CardShadow', effects: [{ type: 'DROP_SHADOW' }] };
+      return null;
+    };
+    h1.figma.getLocalTextStylesAsync = async () => [{ name: 'H1', fontName: { family: 'Inter', style: 'Bold' }, fontSize: 18, lineHeight: { unit: 'PIXELS', value: 22.5 } }];
+    h1.figma.getLocalEffectStylesAsync = async () => [{ name: 'CardShadow', effects: [{ type: 'DROP_SHADOW' }] }];
+    const resolvedTok = (await h1.runCmd('resolve_tokens', { styleIds: ['TS:1', 'ES:1'], varIds: [] })).value;
+    const localTok = (await h1.runCmd('get_tokens', {})).value;
+    assert.equal(resolvedTok.styles[0].value, 'Inter Bold 18 lh22.5px');
+    assert.equal(localTok.styles.text[0].value, 'Inter Bold 18 lh22.5px');
+    assert.equal(resolvedTok.styles[1].value, 'drop_shadow');
+    assert.equal(localTok.styles.effect[0].value, 'drop_shadow');
+
     // B. End-to-end Hub + real ui.html + real code.js: kind=bin, byte-identical PNGs, chunked per-page listing with limit, export_png preview:false, follower binary RPC
     const hub = new Hub();
     const resultKinds = [];
@@ -1506,6 +1593,276 @@ const perfCheck = await new Promise(res => {
 });
 const perfOk = perfCheck.code === 0 && perfCheck.out.includes('PERF_OK');
 ok(perfOk, `sync hash, visual changes, memoized traversal, kind=bin PNGs, preview:false, find_nodes early exit, nested sections, per-page listing${perfOk ? '' : `: ${perfCheck.err || perfCheck.out}`}`);
+
+const batchDCheck = await new Promise(res => {
+  const batchDScript = `
+    import assert from 'node:assert/strict';
+    import { spawn } from 'node:child_process';
+    import crypto from 'node:crypto';
+    import fs from 'node:fs';
+    import http from 'node:http';
+    import net from 'node:net';
+    import path from 'node:path';
+    import { config } from ${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)};
+    import { connectCdp, findRunningPids, singletonLockPid, waitForPlugin } from ${JSON.stringify(new URL('../server/figma-app.mjs', import.meta.url).href)};
+    import { restImage, restNodes } from ${JSON.stringify(new URL('../server/rest.mjs', import.meta.url).href)};
+    import { buildTools } from ${JSON.stringify(new URL('../server/tools.mjs', import.meta.url).href)};
+
+    // 1. waitForPlugin with title '' and exactly one new client, plus allowMultiple / matchSubstring
+    {
+      let pollCount = 0;
+      const stub = {
+        async status() {
+          pollCount++;
+          if (pollCount === 1) return { files: [{ file: 'Old', since: 50 }] };
+          return { files: [{ file: 'Old', since: 50 }, { file: 'NewApp', since: 200 }] };
+        },
+      };
+      const matched = await waitForPlugin(stub, '', 2, null, 100);
+      assert.equal(matched, 'NewApp', 'waitForPlugin with title "" picks the single new client');
+
+      const twoNew = { async status() { return { files: [{ file: 'A', since: 200 }, { file: 'B', since: 200 }] }; } };
+      await assert.rejects(waitForPlugin(twoNew, '', 0, null, 100), /did not connect/, 'waitForPlugin with title "" rejects when >1 new clients');
+      const multi = await waitForPlugin(twoNew, '', 0, null, 0, { allowMultiple: true });
+      assert.equal(multi, 'A', 'waitForPlugin allowMultiple accepts >=1 client');
+
+      let subCount = 0;
+      const subStub = {
+        async status() {
+          subCount++;
+          return subCount === 1
+            ? { files: [{ file: 'WrongFile', since: 10 }] }
+            : { files: [{ file: 'WrongFile', since: 10 }, { file: 'Target App', since: 20 }] };
+        },
+      };
+      const picked = await waitForPlugin(subStub, 'target', 2, null, 0, { matchSubstring: true });
+      assert.equal(picked, 'Target App', 'waitForPlugin honors --file filter over unrelated connected files');
+    }
+
+    // 2. connectCdp timeouts and close() rejection (Node 22+ WebSocket)
+    if (typeof WebSocket === 'function') {
+      const tcp = net.createServer(sock => sock.on('error', () => {}));
+      await new Promise(r => tcp.listen(0, '127.0.0.1', r));
+      const { port: tcpPort } = tcp.address();
+      const t0 = Date.now();
+      await assert.rejects(
+        connectCdp('ws://127.0.0.1:' + tcpPort + '/devtools/page/1', { openTimeoutMs: 120 }),
+        /timed out/,
+      );
+      assert.ok(Date.now() - t0 < 2000, 'connectCdp open timeout fails fast against silent TCP server');
+      tcp.close();
+
+      // Minimal WebSocket handshake server that never answers CDP send()
+      const wsSockets = new Set();
+      const wsSrv = http.createServer();
+      wsSrv.on('upgrade', (req, sock) => {
+        wsSockets.add(sock);
+        sock.on('close', () => wsSockets.delete(sock));
+        const key = req.headers['sec-websocket-key'];
+        const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+        sock.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + accept + '\\r\\n\\r\\n');
+      });
+      await new Promise(r => wsSrv.listen(0, '127.0.0.1', r));
+      const { port: wsPort } = wsSrv.address();
+      const cdp = await connectCdp('ws://127.0.0.1:' + wsPort + '/devtools/page/1', { deadline: Date.now() + 150, sendTimeoutMs: 150 });
+      await assert.rejects(cdp.send('Runtime.evaluate', {}), /timed out/, 'cdp.send times out against remaining deadline');
+      cdp.close();
+
+      const cdp2 = await connectCdp('ws://127.0.0.1:' + wsPort + '/devtools/page/1', { deadline: Date.now() + 5000 });
+      const pendingCall = cdp2.send('Runtime.evaluate', {});
+      cdp2.close();
+      await assert.rejects(pendingCall, /closed/, 'cdp.close() rejects pending calls');
+      for (const s of wsSockets) s.destroy();
+      wsSrv.close();
+    }
+
+    // 3. Running-app detection: /proc/<pid>/exe (deleted) and SingletonLock
+    {
+      const tmpApp = path.join(${JSON.stringify(tmp)}, 'app-detect');
+      const fakeBin = path.join(tmpApp, 'figma-linux-next');
+      const procDir = path.join(tmpApp, 'proc');
+      fs.mkdirSync(path.join(procDir, '4321'), { recursive: true });
+      fs.writeFileSync(fakeBin, '');
+      const realBin = fs.realpathSync(fakeBin);
+      const lockPath = path.join(tmpApp, 'SingletonLock');
+      const pids = findRunningPids(fakeBin, {
+        procDir,
+        lockPath,
+        readlink: p => {
+          if (p.endsWith('SingletonLock')) return 'my-host-9876';
+          if (p.includes('4321')) return realBin + ' (deleted)';
+          throw new Error('ENOENT');
+        },
+        isAlive: pid => pid === 9876,
+      });
+      assert.deepEqual(pids.sort((a, b) => a - b), [4321, 9876]);
+      assert.equal(singletonLockPid(lockPath, { readlink: () => 'host-999999', isAlive: () => false }), null);
+    }
+
+    // 4. buildTools per-instance dedupe scope and rest_get_nodes nodeId schema
+    {
+      const stub = {
+        role: 'leader',
+        async call(cmd) {
+          if (cmd === 'get_tokens') return { value: { collections: [], styles: { color: [], text: [], effect: [] } }, client: { id: 'c1', file: 'Same' } };
+          return { value: null };
+        },
+      };
+      const tA = buildTools(stub);
+      const tB = buildTools(stub);
+      const rA = await tA.find(t => t.name === 'get_tokens').run({});
+      const rB = await tB.find(t => t.name === 'get_tokens').run({});
+      assert.ok(!rA.content[0].text.startsWith('(same as') && !rB.content[0].text.startsWith('(same as'), 'lastSent scoped per buildTools call');
+      const rNodes = tA.find(t => t.name === 'rest_get_nodes');
+      assert.ok(Boolean(rNodes?.inputSchema?.properties?.nodeId), 'rest_get_nodes declares nodeId in inputSchema');
+    }
+
+    // 5. Corrupt REST cache JSON -> miss, and S3 image download error distinct from api.figma.com/token
+    {
+      const target = '/files/KCORRUPT/nodes?ids=1%3A1';
+      const cacheDir = path.join(config.home, 'rest-cache');
+      fs.mkdirSync(cacheDir, { recursive: true });
+      const cacheFile = path.join(cacheDir, crypto.createHash('sha1').update(target).digest('hex') + '.json');
+      fs.writeFileSync(cacheFile, '{broken json');
+      let fetches = 0;
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = async url => {
+        fetches++;
+        if (String(url).includes('/files/KCORRUPT/nodes')) {
+          return { ok: true, status: 200, json: async () => ({ nodes: { '1:1': { document: { id: '1:1', name: 'Box', type: 'FRAME' } } } }) };
+        }
+        if (String(url).includes('/images/KIMG')) {
+          return { ok: true, status: 200, json: async () => ({ images: { '1:1': 'https://s3.example.com/signed.png' } }) };
+        }
+        if (String(url).startsWith('https://s3.example.com/')) {
+          return { ok: false, status: 403, text: async () => 'AccessDenied' };
+        }
+        throw new Error('unexpected url: ' + url);
+      };
+      try {
+        const res = await restNodes('KCORRUPT', ['1:1']);
+        assert.equal(res.cached, false, 'corrupt REST cache JSON treated as miss');
+        assert.equal(fetches, 1);
+        assert.equal(res.data.nodes['1:1'].document.name, 'Box');
+
+        await assert.rejects(
+          restImage('KIMG', '1:1', 2),
+          err => err.message.includes('image download failed (403)') && !err.message.includes('FIGMA_TOKEN') && !err.message.includes('api.figma.com'),
+          'S3 403 reports image download error instead of token/API error',
+        );
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    }
+
+    // 6. tools/measure.mjs & tools/render-html.mjs fixes with mock playwright
+    {
+      const toolsTestDir = path.join(${JSON.stringify(tmp)}, 'tools-test');
+      const pwDir = path.join(toolsTestDir, 'node_modules', 'playwright');
+      fs.mkdirSync(pwDir, { recursive: true });
+      fs.copyFileSync(${JSON.stringify(path.join(root, 'tools/measure.mjs'))}, path.join(toolsTestDir, 'measure.mjs'));
+      fs.copyFileSync(${JSON.stringify(path.join(root, 'tools/render-html.mjs'))}, path.join(toolsTestDir, 'render-html.mjs'));
+      const logFile = path.join(toolsTestDir, 'pw-log.json');
+      fs.writeFileSync(path.join(pwDir, 'package.json'), JSON.stringify({ type: 'module', main: 'index.mjs' }));
+      fs.writeFileSync(path.join(pwDir, 'index.mjs'), \`
+        import fs from 'node:fs';
+        const logPath = \${JSON.stringify(logFile)};
+        const record = entry => {
+          const cur = fs.existsSync(logPath) ? JSON.parse(fs.readFileSync(logPath, 'utf8')) : [];
+          cur.push(entry);
+          fs.writeFileSync(logPath, JSON.stringify(cur));
+        };
+        export const chromium = {
+          async launch() {
+            return {
+              async newPage() {
+                return {
+                  async goto(url) {
+                    record({ event: 'goto', url });
+                    if (process.env.MOCK_GOTO_FAIL) throw new Error('boom goto');
+                  },
+                  async evaluate(fn, sel) {
+                    if (String(fn).includes('fonts.ready')) return;
+                    const makeEl = (text, color, top) => ({
+                      childNodes: [{ nodeType: 3, textContent: text }],
+                      getBoundingClientRect: () => ({ x: 0, y: top, width: 50, height: 20 }),
+                      _color: color,
+                    });
+                    const els = [makeEl('SrgbLabel', 'color(srgb 0.2 0.3 0.4)', 0), makeEl('RgbaLabel', 'rgba(17, 34, 51, 0.5)', 20)];
+                    globalThis.document = { body: { getBoundingClientRect: () => ({ x: 0, y: 0 }), querySelectorAll: () => els }, querySelector: () => null };
+                    globalThis.getComputedStyle = el => ({ visibility: 'visible', display: 'block', fontSize: '12px', fontWeight: '400', fontFamily: 'Inter', color: el._color });
+                    return fn(sel);
+                  },
+                  locator() { return { first() { return { async screenshot() { throw new Error('boom shot'); } }; } }; },
+                };
+              },
+              async close() { record({ event: 'close' }); },
+            };
+          },
+        };
+      \`);
+
+      const hashDir = path.join(toolsTestDir, 'dir#1');
+      fs.mkdirSync(hashDir, { recursive: true });
+      const htmlPath = path.join(hashDir, 'page.html');
+      fs.writeFileSync(htmlPath, '<div>hi</div>');
+      const figmaJson = path.join(toolsTestDir, 'rest.json');
+      fs.writeFileSync(figmaJson, JSON.stringify({
+        document: {
+          id: '1:1', type: 'FRAME', absoluteBoundingBox: { x: 0, y: 0, width: 100, height: 100 },
+          children: [
+            { id: '1:2', type: 'TEXT', characters: 'SrgbLabel', absoluteBoundingBox: { x: 0, y: 0, width: 50, height: 20 }, fills: [{ type: 'SOLID', color: { r: 1, g: 1, b: 1 } }], style: { fontSize: 12, fontWeight: 400, fontFamily: 'Inter' } },
+            { id: '1:3', type: 'TEXT', characters: 'RgbaLabel', absoluteBoundingBox: { x: 0, y: 20, width: 50, height: 20 }, fills: [{ type: 'SOLID', color: { r: 0.0667, g: 0.1333, b: 0.2 } }], style: { fontSize: 12, fontWeight: 400, fontFamily: 'Inter' } },
+            { id: '1:4', type: 'TEXT', characters: 'NoBox' },
+          ],
+        },
+      }));
+
+      const runTool = (script, toolArgs, extraEnv = {}) => new Promise(resolve => {
+        const c = spawn('node', [path.join(toolsTestDir, script), ...toolArgs], { env: { ...process.env, ...extraEnv } });
+        let out = '', err = '';
+        c.stdout.on('data', d => out += d);
+        c.stderr.on('data', d => err += d);
+        c.on('close', code => resolve({ code, out, err }));
+      });
+
+      const mRes = await runTool('measure.mjs', ['--figma', figmaJson, '--page', htmlPath, '--threshold', '0', '--json']);
+      assert.equal(mRes.code, 0, 'measure.mjs succeeds with missing child absoluteBoundingBox: ' + mRes.err);
+      const mOut = JSON.parse(mRes.out);
+      assert.equal(mOut.threshold, 0, 'measure.mjs respects --threshold 0');
+      assert.equal(mOut.rows[0].issue, null, 'hex() ignores color(srgb ...) without bogus color mismatch');
+      assert.equal(mOut.rows[1].issue, null, 'hex() parses rgba(...) accurately');
+      let logs = JSON.parse(fs.readFileSync(logFile, 'utf8'));
+      assert.ok(logs[0].url.includes('dir%231/page.html'), 'measure.mjs encodes # via pathToFileURL');
+      assert.ok(logs.some(l => l.event === 'close'), 'measure.mjs closes browser');
+
+      fs.rmSync(logFile, { force: true });
+      const noRootJson = path.join(toolsTestDir, 'no-root-box.json');
+      fs.writeFileSync(noRootJson, JSON.stringify({ document: { id: '1:1', type: 'FRAME', children: [] } }));
+      const noRootRes = await runTool('measure.mjs', ['--figma', noRootJson, '--page', htmlPath]);
+      assert.notEqual(noRootRes.code, 0);
+      assert.ok(noRootRes.err.includes('absoluteBoundingBox'), 'measure.mjs rejects root node missing absoluteBoundingBox');
+      assert.ok(!fs.existsSync(logFile), 'measure.mjs rejects missing root box before launching browser');
+
+      fs.rmSync(logFile, { force: true });
+      const rRes = await runTool('render-html.mjs', [htmlPath, path.join(toolsTestDir, 'out.png')]);
+      assert.notEqual(rRes.code, 0);
+      logs = JSON.parse(fs.readFileSync(logFile, 'utf8'));
+      assert.ok(logs[0].url.includes('dir%231/page.html'), 'render-html.mjs encodes # via pathToFileURL');
+      assert.ok(logs.some(l => l.event === 'close'), 'render-html.mjs closes browser in finally on error');
+    }
+
+    console.log('BATCHD_OK');
+    process.exit(0);
+  `;
+  const c = spawn('node', ['--input-type=module', '-e', batchDScript], { env: { ...env, FIGMA_TOKEN: 'test-token' }, cwd: proj });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+const batchDOk = batchDCheck.code === 0 && batchDCheck.out.includes('BATCHD_OK');
+ok(batchDOk, `open helpers, dedupe scope, rest corrupt cache/S3 errors, and fidelity tools${batchDOk ? '' : `: ${batchDCheck.err || batchDCheck.out}`}`);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures ? `\n${failures} failure(s)` : '\nall tests passed');

@@ -3,31 +3,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { config } from './config.mjs';
+import { OPEN_KINDS, parseFigmaUrl } from './figma-url.mjs';
+import { cleanTitle, waitForPlugin } from './wait.mjs';
+
+export { waitForPlugin };
+export const parseOpenUrl = raw => parseFigmaUrl(raw, { allowKinds: OPEN_KINDS });
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const userDataDir = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'figma-linux-next');
 const portFile = () => path.join(userDataDir(), 'DevToolsActivePort');
-const cleanTitle = raw => String(raw || '').replace(/\s+[–—-]\s+Figma$/i, '').trim();
 const escapeRegex = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-export function parseFigmaUrl(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) throw new Error('missing Figma URL');
-  let u;
-  try { u = new URL(raw.trim()); } catch { throw new Error(`invalid URL: ${raw}`); }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error(`invalid Figma URL protocol: ${u.protocol}`);
-  const host = u.hostname.toLowerCase();
-  if (host !== 'www.figma.com' && host !== 'figma.com') throw new Error(`not a figma.com URL: ${u.hostname}`);
-  const m = u.pathname.match(/^\/([^/]+)\/([A-Za-z0-9]+)(\/.*)?$/);
-  if (!m) throw new Error('invalid Figma file URL: expected https://www.figma.com/design/<key>/...');
-  const kind = m[1].toLowerCase();
-  const key = m[2];
-  if (kind === 'design' || kind === 'file') return { url: u.toString(), key, converted: false };
-  if (kind === 'proto') {
-    u.pathname = `/design/${key}${m[3] || ''}`;
-    return { url: u.toString(), key, converted: true };
-  }
-  throw new Error(`unsupported Figma link type "/${kind}/": only /design/, /file/, and /proto/ links are supported`);
-}
+const isPidAlive = pid => {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return e?.code === 'EPERM'; }
+};
 
 export function assertOpenSupported() {
   if (process.platform !== 'linux') {
@@ -56,22 +45,50 @@ export async function findDevtoolsPort() {
 }
 
 function resolveBinary(binary) {
-  const dirs = binary.includes('/') ? [''] : String(process.env.PATH || '').split(':').filter(Boolean);
+  const dirs = binary.includes('/') || binary.includes('\\')
+    ? ['']
+    : String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
   for (const dir of dirs) {
     try { return fs.realpathSync(dir ? path.join(dir, binary) : binary); } catch {}
   }
   return null;
 }
 
-function findRunningPids(binary) {
-  const exe = resolveBinary(binary);
-  if (!exe) return [];
-  const pids = [];
-  for (const name of fs.readdirSync('/proc')) {
-    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
-    try { if (fs.readlinkSync(`/proc/${name}/exe`) === exe) pids.push(Number(name)); } catch {}
+export function singletonLockPid(
+  lockPath = path.join(userDataDir(), 'SingletonLock'),
+  { readlink = fs.readlinkSync, isAlive = isPidAlive } = {},
+) {
+  try {
+    const m = String(readlink(lockPath)).match(/-(\d+)$/);
+    if (!m) return null;
+    const pid = Number(m[1]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
+    return isAlive(pid) ? pid : null;
+  } catch {
+    return null;
   }
-  return pids;
+}
+
+export function findRunningPids(
+  binary,
+  { procDir = '/proc', lockPath = path.join(userDataDir(), 'SingletonLock'), readlink = fs.readlinkSync, isAlive = isPidAlive } = {},
+) {
+  const pids = new Set();
+  const exe = resolveBinary(binary);
+  if (exe) {
+    let entries = [];
+    try { entries = fs.readdirSync(procDir); } catch {}
+    for (const name of entries) {
+      if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+      try {
+        const target = readlink(path.join(procDir, name, 'exe')).replace(/ \(deleted\)$/, '');
+        if (target === exe) pids.add(Number(name));
+      } catch {}
+    }
+  }
+  const lockPid = singletonLockPid(lockPath, { readlink, isAlive });
+  if (lockPid) pids.add(lockPid);
+  return [...pids];
 }
 
 function forwardToRunning(binary, args) {
@@ -111,22 +128,37 @@ export async function launch({ url, restart = false }) {
 
   try { fs.rmSync(portFile(), { force: true }); } catch {}
   let spawnErr = null;
+  let exitFailure = null;
+  let wake = null;
   const child = spawn(binary, [...extraArgs, '--remote-debugging-port=0', url], { detached: true, stdio: 'ignore' });
-  child.once('error', err => { spawnErr = err; });
+  child.once('error', err => { spawnErr = err; wake?.(); });
+  child.once('exit', (code, signal) => {
+    if (signal || (code !== null && code !== 0)) {
+      exitFailure = signal ? `signal ${signal}` : `code ${code}`;
+      wake?.();
+    }
+  });
   child.unref();
 
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
     if (spawnErr) throw new Error(`failed to launch ${binary}: ${spawnErr.message}`);
+    if (exitFailure) throw new Error(`${binary} exited immediately (${exitFailure})`);
     const port = await findDevtoolsPort();
     if (port) return port;
-    await sleep(300);
+    await new Promise(r => {
+      const t = setTimeout(() => { wake = null; r(); }, 300);
+      wake = () => { clearTimeout(t); wake = null; r(); };
+    });
   }
   if (spawnErr) throw new Error(`failed to launch ${binary}: ${spawnErr.message}`);
+  if (exitFailure) throw new Error(`${binary} exited immediately (${exitFailure})`);
   throw new Error(`${binary} did not expose remote debugging within 30s`);
 }
 
-async function connectCdp(wsUrl) {
+export async function connectCdp(wsUrl, { deadline = Date.now() + 15_000, openTimeoutMs = 10_000, sendTimeoutMs = 15_000 } = {}) {
+  const openMs = Math.min(openTimeoutMs, deadline - Date.now());
+  if (openMs <= 0) throw new Error('CDP WebSocket open timed out');
   const ws = new WebSocket(wsUrl);
   const pending = new Map();
   let nextId = 0;
@@ -138,11 +170,24 @@ async function connectCdp(wsUrl) {
     pending.clear();
   };
   await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', () => reject(new Error('CDP WebSocket connection failed')), { once: true });
+    let settled = false;
+    const done = fn => val => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(val);
+    };
+    const timer = setTimeout(done(() => {
+      try { ws.close(); } catch {}
+      reject(new Error(`CDP WebSocket open timed out after ${openMs}ms`));
+    }), openMs);
+    ws.addEventListener('open', done(resolve), { once: true });
+    ws.addEventListener('error', done(() => reject(new Error('CDP WebSocket connection failed'))), { once: true });
+    ws.addEventListener('close', done(() => reject(new Error('CDP WebSocket closed'))), { once: true });
   });
   ws.addEventListener('message', ev => {
-    const msg = JSON.parse(String(ev.data));
+    let msg;
+    try { msg = JSON.parse(String(ev.data)); } catch { return; }
     const p = pending.get(msg.id);
     if (!p) return;
     pending.delete(msg.id);
@@ -153,16 +198,26 @@ async function connectCdp(wsUrl) {
   return {
     send(method, params = {}) {
       if (closed) return Promise.reject(new Error('CDP WebSocket closed'));
+      const waitMs = Math.min(sendTimeoutMs, deadline - Date.now());
+      if (waitMs <= 0) return Promise.reject(new Error(`CDP ${method} timed out`));
       const id = ++nextId;
-      return new Promise((resolve, reject) => {
+      let timer;
+      const req = new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
-        ws.send(JSON.stringify({ id, method, params }));
+        try { ws.send(JSON.stringify({ id, method, params })); }
+        catch (e) { pending.delete(id); reject(e); }
       });
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`CDP ${method} timed out`));
+        }, waitMs);
+      });
+      return Promise.race([req, timeout]).finally(() => clearTimeout(timer));
     },
     close() {
-      closed = true;
-      pending.clear();
-      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close();
+      failAll(new Error('CDP WebSocket closed'));
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) try { ws.close(); } catch {}
     },
   };
 }
@@ -173,7 +228,7 @@ async function dispatchKey(cdp, key, code, vk, modifiers = 0) {
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }
 
-export async function openAndRunPlugin({ port, url, key, pluginName = 'fig-bridge', devMode = false, timeoutMs = config.openTimeoutSec * 1000 }) {
+export async function openAndRunPlugin({ port, key, pluginName = 'fig-bridge', devMode = false, timeoutMs = config.openTimeoutSec * 1000 }) {
   assertOpenSupported();
   const cdpPort = port ?? await findDevtoolsPort();
   if (!cdpPort) throw new Error('figma-linux-next remote debugging port is not reachable');
@@ -181,6 +236,7 @@ export async function openAndRunPlugin({ port, url, key, pluginName = 'fig-bridg
   const fileTabRe = new RegExp(`figma\\.com/(?:design|file)/${escapeRegex(key)}(?:[/?#]|$)`);
   const deadline = Date.now() + timeoutMs;
   let loginSeenAt = 0;
+  let sentDevMode = false;
 
   while (Date.now() < deadline) {
     let targets = [];
@@ -198,7 +254,7 @@ export async function openAndRunPlugin({ port, url, key, pluginName = 'fig-bridg
 
     let cdp;
     try {
-      cdp = await connectCdp(target.webSocketDebuggerUrl);
+      cdp = await connectCdp(target.webSocketDebuggerUrl, { deadline });
       let title = '';
       let titleWaitUntil = 0;
       let ready = false;
@@ -217,6 +273,7 @@ export async function openAndRunPlugin({ port, url, key, pluginName = 'fig-bridg
           if (!title || title.toLowerCase() === 'figma') {
             if (!titleWaitUntil) titleWaitUntil = Math.min(deadline, Date.now() + 5_000);
             if (Date.now() < titleWaitUntil) { await sleep(400); continue; }
+            title = '';
           }
           ready = true;
           break;
@@ -232,7 +289,8 @@ export async function openAndRunPlugin({ port, url, key, pluginName = 'fig-bridg
       await cdp.send('Runtime.evaluate', { expression: 'document.querySelector("canvas")?.focus(); window.focus()' });
       await dispatchKey(cdp, 'Escape', 'Escape', 27);
       await sleep(300);
-      if (devMode) {
+      if (devMode && !sentDevMode) {
+        sentDevMode = true;
         await dispatchKey(cdp, 'D', 'KeyD', 68, 8);
         await sleep(800);
       }
@@ -255,36 +313,17 @@ export async function openAndRunPlugin({ port, url, key, pluginName = 'fig-bridg
   throw new Error(`timed out after ${Math.round(timeoutMs / 1000)}s waiting for Figma file tab (${key})`);
 }
 
-export async function waitForPlugin(hub, title, waitSec = config.pluginWaitSec, onTick, since = 0) {
-  const want = cleanTitle(title).toLowerCase();
-  const waitLabel = waitSec >= 60 && waitSec % 60 === 0 ? `${waitSec / 60} min` : `${waitSec} s`;
-  for (let i = 0; ; i++) {
-    const s = await hub.status();
-    const files = (s.files || []).filter(f => !since || (f.since ?? 0) >= since);
-    const match = want
-      ? files.find(f => (f.file || '').trim().toLowerCase() === want)
-      : (files.length === 1 ? files[0] : null);
-    if (match) return match.file;
-    if (i >= waitSec) {
-      throw new Error(`plugin did not connect for "${title}" within ${waitLabel}. Make sure the fig-bridge plugin is imported in figma-linux-next (for view-only files, use --dev-mode with a Dev or Full seat).`);
-    }
-    onTick?.(i);
-    await sleep(1000);
-  }
-}
-
-export async function openFigmaFile(hub, { url, restart = false, devMode = false, pluginName = 'fig-bridge', onNotice, onTick }) {
-  const parsed = parseFigmaUrl(url);
+export async function openFigmaFile(hub, { url, restart = false, devMode = false, pluginName = 'fig-bridge', onTick }) {
+  const parsed = parseOpenUrl(url);
   assertOpenSupported();
   if (hub.role === 'error') throw new Error(hub.error);
-  if (parsed.converted) onNotice?.(`converted /proto/ link to /design/: ${parsed.url}`);
   const port = await launch({ url: parsed.url, restart });
   const attempts = 3;
   let file, title;
   for (let i = 1; !file; i++) {
     // the editor can accept keys before Quick Actions is ready, so retry
     let startedAt;
-    ({ title, startedAt } = await openAndRunPlugin({ port, url: parsed.url, key: parsed.key, pluginName, devMode }));
+    ({ title, startedAt } = await openAndRunPlugin({ port, key: parsed.key, pluginName, devMode: devMode && i === 1 }));
     try { file = await waitForPlugin(hub, title, i < attempts ? 30 : config.pluginWaitSec, onTick, startedAt); }
     catch (e) { if (i >= attempts) throw e; }
   }

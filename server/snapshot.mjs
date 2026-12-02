@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { config, VERSION, log } from './config.mjs';
+import { config, parseScreenTypes, VERSION, log } from './config.mjs';
 import { treeText, cssText, tokensText } from './format.mjs';
 import { NO_FILE_MSG } from './hub.mjs';
 
 const FORMAT = 3;
 const EMPTY_LOCAL = { collections: [], styles: { color: [], text: [], effect: [] } };
-const slug = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 50) || 'unnamed';
+const slug = s => String(s).normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 50) || 'unnamed';
 const idSlug = id => id.replace(/[^\w]+/g, '-');
 const posixPath = p => String(p || '').replace(/\\/g, '/');
 const fsPath = (base, rel) => path.join(base, ...posixPath(rel).split('/').filter(Boolean));
@@ -288,12 +288,60 @@ async function writeDocs({ hub, file, base, manifest, stats, icons, aborted, fil
   write(base, 'INDEX.md', indexDoc(manifest, stats));
 }
 
-export async function snapshot(hub, opts = {}) {
-  const { file, pages, skipPattern = config.skipPages, screenTypes = config.screenTypes, componentScreenMinSize = config.componentScreenMinSize, force = false, scale = config.snapshotScale, json = false, icons = false, cssDepth = config.snapshotCssDepth, overview = true, limit = Infinity, root = process.cwd() } = opts;
+export function parseSnapshotOpts(opts = {}, { defaultLimit = Infinity } = {}) {
+  const rawScale = opts.scale;
+  let scale = config.snapshotScale;
+  if (rawScale !== undefined) {
+    if (rawScale === null || typeof rawScale === 'boolean' || String(rawScale).trim() === '') {
+      throw new Error(`invalid scale: ${rawScale}`);
+    }
+    scale = Number(rawScale);
+    if (!Number.isFinite(scale) || scale <= 0) throw new Error(`invalid scale: ${rawScale}`);
+  }
+
+  const rawLimit = opts.limit;
+  let limit = defaultLimit;
+  if (rawLimit !== undefined) {
+    if (rawLimit === null || typeof rawLimit === 'boolean' || String(rawLimit).trim() === '') {
+      throw new Error(`invalid limit: ${rawLimit}`);
+    }
+    limit = Number(rawLimit);
+    if (limit !== Infinity && (!Number.isInteger(limit) || limit < 0)) {
+      throw new Error(`invalid limit: ${rawLimit}`);
+    }
+  }
+
+  const skipPattern = opts.skipPattern !== undefined ? opts.skipPattern : config.skipPages;
   if (skipPattern) {
     try { new RegExp(skipPattern, 'i'); }
     catch (e) { throw new Error(`invalid page skip pattern: ${e.message}`); }
   }
+
+  const rawTypes = opts.screenTypes !== undefined ? opts.screenTypes : opts.types;
+  const parsedTypes = rawTypes !== undefined ? parseScreenTypes(rawTypes) : undefined;
+  const pages = opts.pages !== undefined
+    ? (Array.isArray(opts.pages) ? opts.pages : String(opts.pages).split(',')).map(s => String(s).trim()).filter(Boolean)
+    : undefined;
+
+  return {
+    file: opts.file,
+    pages: pages?.length ? pages : undefined,
+    skipPattern,
+    screenTypes: parsedTypes?.length ? parsedTypes : undefined,
+    componentScreenMinSize: opts.componentScreenMinSize !== undefined ? opts.componentScreenMinSize : config.componentScreenMinSize,
+    force: Boolean(opts.force),
+    scale,
+    limit,
+    json: Boolean(opts.json),
+    icons: Boolean(opts.icons),
+    cssDepth: opts.cssDepth !== undefined ? opts.cssDepth : config.snapshotCssDepth,
+    overview: opts.overview !== undefined ? opts.overview : true,
+    root: opts.root || process.cwd(),
+  };
+}
+
+export async function snapshot(hub, opts = {}) {
+  const { file, pages, skipPattern, screenTypes, componentScreenMinSize, force, scale, json, icons, cssDepth, overview, limit, root } = parseSnapshotOpts(opts);
   const started = Date.now();
   const info = await hub.call('info', {}, file);
   const fileName = info.value.file;
@@ -302,7 +350,6 @@ export async function snapshot(hub, opts = {}) {
   const prev = force ? null : normalizeManifest(readJson(manifestFile, null));
   const { all, sections, carriedScreens, skippedPages } = await listScreens(hub, { file, pages, skipPattern, screenTypes, componentScreenMinSize }, prev);
 
-  fs.rmSync(path.join(base, 'telas'), { recursive: true, force: true });
   if (force) fs.rmSync(path.join(base, 'screens'), { recursive: true, force: true });
 
   const manifest = {

@@ -47,9 +47,10 @@ Claude should ask before passing `restart: true`, since restarting closes and re
 
 ## Options and behavior
 
-- **`--restart` / `restart: true`:** `figma-linux-next` enforces a single-instance lock, so remote debugging cannot be attached to an instance that was started without it. Without `--restart`, `open` refuses and tells you to close the app or pass `--restart`. With `--restart`, `open` sends `SIGTERM` (waiting up to 10 s) and relaunches the app with `--remote-debugging-port=0`; `figma-linux-next` restores your open tabs.
-- **`--dev-mode` / `devMode: true`:** sends `Shift+D` before Quick Actions so the plugin can run in Dev Mode on view-only files (requires a Dev or Full seat).
-- **`/proto/` links:** prototype player links (`/proto/<key>/...`) do not run plugins. `open` converts them to `/design/<key>/...` (preserving query parameters such as `node-id`) and prints a notice. `/board/`, `/slides/`, and other non-design link types are refused.
+- **`--restart` / `restart: true`:** `figma-linux-next` enforces a single-instance lock, so remote debugging cannot be attached to an instance that was started without it. `open` checks both `/proc` and `<userData>/SingletonLock` (covering wrapper scripts and AppImages). Without `--restart`, `open` refuses and tells you to close the app or pass `--restart`. With `--restart`, `open` sends `SIGTERM` (waiting up to 10 s) and relaunches the app with `--remote-debugging-port=0`; `figma-linux-next` restores your open tabs. If the launched process exits immediately with a non-zero status, `open` fails right away instead of waiting 30 s.
+- **`--dev-mode` / `devMode: true`:** sends `Shift+D` once on the first attempt before Quick Actions so the plugin can run in Dev Mode on view-only files (requires a Dev or Full seat).
+- **`/proto/` links:** prototype player links (`/proto/<key>/...`) do not run plugins. `open` converts them to `/design/<key>/...` (preserving query parameters such as `node-id`, including instance IDs) and prints a notice. `/board/`, `/slides/`, and other non-design link types are refused.
+- **`-h`, `--help`:** prints CLI usage and exits `0` (invoking `cli.mjs` with no subcommand, unknown flags, or missing option values exits `1`). Supports `--flag=value` syntax as well as `--flag value`.
 - **Configuration (`~/.fig-bridge/.env`):**
   - `FIG_BRIDGE_FIGMA_APP` — binary name or path (default `figma-linux-next`).
   - `FIG_BRIDGE_FIGMA_ARGS` — extra arguments split on whitespace (default empty).

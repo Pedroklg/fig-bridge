@@ -37,14 +37,17 @@ The CLI waits up to `FIG_BRIDGE_PLUGIN_WAIT_SEC` seconds (default `120`) for the
 | Option | Effect |
 | --- | --- |
 | `--force` | Rebuild everything from scratch (default: only changed screens) |
-| `--file <name>` | Figma file name, if more than one is connected |
+| `--file <name>` | Figma file name, if more than one is connected (CLI waits until this file connects) |
 | `--pages <a,b>` | Only pages whose name contains any of these terms (replaces the skip pattern; keeps previously snapshotted screens on other pages) |
 | `--scale <n>` | PNG scale (default `FIG_BRIDGE_SNAPSHOT_SCALE`, `2`) |
-| `--limit <n>` | Max screens to rebuild in this run (default: no limit) |
+| `--limit <n>` | Max screens to rebuild in this run (default: no limit; `0` = list only) |
 | `--json` | Save `node.json` per screen (large; only needed for `measure`) |
 | `--icons` | Export used icons to `icons/*.svg` |
 | `--skip <regex>` | Regex of page names to skip (default `FIG_BRIDGE_SKIP_PAGES`) |
 | `--types <a,b>` | Node types treated as screens (default `FIG_BRIDGE_SCREEN_TYPES`, `FRAME,GROUP`) |
+| `-h`, `--help` | Show CLI usage and exit `0` |
+
+Both `--flag value` and `--flag=value` forms are accepted; unknown flags and missing option values exit `1`.
 
 ## Incremental behavior
 
@@ -53,7 +56,7 @@ Each screen gets a content hash. A run rebuilds only screens whose hash, scale o
 ## Limitations
 
 - The plugin must be open in that file. Figma runs one plugin at a time.
-- The MCP tool rebuilds at most `FIG_BRIDGE_SNAPSHOT_LIMIT` screens per call (default `40`). If the summary reports pending screens, call it again.
+- The MCP tool rebuilds at most `FIG_BRIDGE_SNAPSHOT_LIMIT` screens per call (default `40`). If the summary reports pending screens, call it again. Passing `limit: 0` (or `--limit 0`) runs list-only mode, updating `INDEX.md`, docs, and removals without rebuilding screens.
 - Only top-level `FRAME` and `GROUP` nodes (and those directly inside a `SECTION`) — plus top-level `COMPONENT` and `INSTANCE` nodes whose smaller side is at least `FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE` px (default `320`; `0` disables) — are listed as screens by default; smaller components/instances and `COMPONENT_SET` nodes on the canvas are ignored. Pass `--types` (or `types` in the MCP tool) or set `FIG_BRIDGE_SCREEN_TYPES` to include them.
 - Pages skipped by the name pattern (`FIG_BRIDGE_SKIP_PAGES`) and hidden frames are left out.
 - CSS depth is limited (default `FIG_BRIDGE_SNAPSHOT_CSS_DEPTH`, `4`).

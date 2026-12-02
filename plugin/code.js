@@ -43,7 +43,6 @@ async function node(id) {
   if (!n) throw new Error('node not found: ' + id);
   return n;
 }
-function pageOf(n) { let p = n; while (p && p.type !== 'PAGE') p = p.parent; return p ? p.name : undefined; }
 function brief(n) { return { id: n.id, name: n.name, type: n.type, w: 'width' in n ? Math.round(n.width) : undefined, h: 'height' in n ? Math.round(n.height) : undefined }; }
 
 const toHex = v => Math.round(v * 255).toString(16).padStart(2, '0');
@@ -55,6 +54,12 @@ function paints(list) {
   if (!Array.isArray(list)) return list === figma.mixed ? ['mixed'] : [];
   return list.filter(p => p.visible !== false).map(p => p.type === 'SOLID' ? hex(p.color, p.opacity) : p.type === 'IMAGE' ? 'image' : p.type.toLowerCase().replace('gradient_', 'gradient-'));
 }
+function paintStyleValue(s) { return paints(s.paints).join(', '); }
+function textStyleValue(s) {
+  const lh = lineHeightOf(s);
+  return `${s.fontName.family} ${s.fontName.style} ${s.fontSize}${lh ? ' lh' + lh : ''}`;
+}
+function effectStyleValue(s) { return s.effects.map(e => e.type.toLowerCase()).join(', '); }
 const ALIGN = { MIN: 'start', CENTER: 'center', MAX: 'end', SPACE_BETWEEN: 'between', BASELINE: 'baseline' };
 
 function layoutOf(n) {
@@ -142,12 +147,13 @@ async function summarize(n, depth, max, hidden, ctx) {
     for (const f of ['fillStyleId', 'strokeStyleId', 'textStyleId', 'effectStyleId']) if (typeof n[f] === 'string' && n[f]) ctx.styleIds.add(n[f]);
     for (const b of Object.values(n.boundVariables || {})) for (const a of [].concat(b)) if (a && a.id) ctx.varIds.add(a.id);
     if ('reactions' in n && n.reactions && n.reactions.length) {
+      const flow = (r, extra) => Object.assign({ fromId: n.id, from: n.name, trigger: r.trigger ? r.trigger.type : '?' }, extra);
       for (const r of n.reactions) {
         const actions = r.actions || (r.action ? [r.action] : []);
         for (const a of actions) {
-          if (a && a.type === 'NODE' && a.destinationId) ctx.flows.push({ fromId: n.id, from: n.name, text: n.type === 'TEXT' ? n.characters : undefined, trigger: r.trigger ? r.trigger.type : '?', destId: a.destinationId, navigation: a.navigation });
-          else if (a && a.type === 'BACK') ctx.flows.push({ fromId: n.id, from: n.name, trigger: r.trigger ? r.trigger.type : '?', destId: null, navigation: 'BACK' });
-          else if (a && a.type === 'URL') ctx.flows.push({ fromId: n.id, from: n.name, trigger: r.trigger ? r.trigger.type : '?', destId: null, navigation: 'URL ' + a.url });
+          if (a && a.type === 'NODE' && a.destinationId) ctx.flows.push(flow(r, { text: n.type === 'TEXT' ? n.characters : undefined, destId: a.destinationId, navigation: a.navigation }));
+          else if (a && a.type === 'BACK') ctx.flows.push(flow(r, { destId: null, navigation: 'BACK' }));
+          else if (a && a.type === 'URL') ctx.flows.push(flow(r, { destId: null, navigation: 'URL ' + a.url }));
         }
       }
     }
@@ -514,9 +520,9 @@ const handlers = {
         const st = await figma.getStyleByIdAsync(id);
         if (!st) continue;
         let value = '';
-        if (st.type === 'PAINT') value = paints(st.paints).join(', ');
-        else if (st.type === 'TEXT') value = `${st.fontName.family} ${st.fontName.style} ${st.fontSize}${st.lineHeight && st.lineHeight.unit !== 'AUTO' ? ' lh' + Math.round(st.lineHeight.value) + (st.lineHeight.unit === 'PIXELS' ? 'px' : '%') : ''}`;
-        else if (st.type === 'EFFECT') value = st.effects.map(e => e.type.toLowerCase()).join(', ');
+        if (st.type === 'PAINT') value = paintStyleValue(st);
+        else if (st.type === 'TEXT') value = textStyleValue(st);
+        else if (st.type === 'EFFECT') value = effectStyleValue(st);
         styles.push({ id, name: st.name, type: st.type.toLowerCase(), value, remote: !!st.remote });
       } catch (e) {}
     }
@@ -547,14 +553,14 @@ const handlers = {
       const list = [];
       for (const v of vars.filter(x => x.variableCollectionId === c.id)) {
         const values = {};
-        for (const m of c.modes) values[m.name] = await tokenValue(v.valuesByMode[m.modeId], v.resolvedType, names);
+        for (const m of c.modes) if (m.modeId in v.valuesByMode) values[m.name] = await tokenValue(v.valuesByMode[m.modeId], v.resolvedType, names);
         list.push({ name: v.name, type: v.resolvedType.toLowerCase(), values });
       }
       collections.push({ name: c.name, modes: c.modes.map(m => m.name), vars: list });
     }
-    const text = (await figma.getLocalTextStylesAsync()).map(s => ({ name: s.name, value: `${s.fontName.family} ${s.fontName.style} ${s.fontSize}${s.lineHeight && s.lineHeight.unit !== 'AUTO' ? ' lh' + Math.round(s.lineHeight.value) + (s.lineHeight.unit === 'PIXELS' ? 'px' : '%') : ''}` }));
-    const color = (await figma.getLocalPaintStylesAsync()).map(s => ({ name: s.name, value: paints(s.paints).join(', ') }));
-    const effect = (await figma.getLocalEffectStylesAsync()).map(s => ({ name: s.name, value: s.effects.map(e => e.type.toLowerCase()).join(', ') }));
+    const text = (await figma.getLocalTextStylesAsync()).map(s => ({ name: s.name, value: textStyleValue(s) }));
+    const color = (await figma.getLocalPaintStylesAsync()).map(s => ({ name: s.name, value: paintStyleValue(s) }));
+    const effect = (await figma.getLocalEffectStylesAsync()).map(s => ({ name: s.name, value: effectStyleValue(s) }));
     return { collections, styles: { color, text, effect } };
   },
 };
