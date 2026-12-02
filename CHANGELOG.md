@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Restrict `FIG_BRIDGE_HOST` to loopback addresses (`127.0.0.1`, `localhost`, `::1`), logging a warning and falling back to `127.0.0.1` otherwise.
 
 ### Changed
+- README shortened; reference material moved to `docs/` (`install.md`, `snapshot.md`, `security.md`, `fidelity.md`, `troubleshooting.md`).
+- `scripts/install.sh` under WSL now also prints the Linux manifest path (`/home/<user>/.fig-bridge/plugin/manifest.json`) alongside the `\\wsl.localhost\...` path for Figma Desktop on Windows.
 - Snapshot now treats only `FRAME` and `GROUP` nodes as screens by default, plus top-level `COMPONENT` and `INSTANCE` nodes whose smaller side is at least `FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE` px (default `320`; `0` disables). Smaller loose `COMPONENT`/`INSTANCE` and `COMPONENT_SET` nodes are ignored unless configured via `FIG_BRIDGE_SCREEN_TYPES`, CLI `--types <A,B>`, or the MCP `snapshot` tool's `types` parameter.
 - Missing, empty, or whitespace-only values in `.env` or environment variables now fall back to defaults without numeric parse warnings (use `^$` for `FIG_BRIDGE_SKIP_PAGES` to skip no pages).
 - Reorganized `.env.example` into grouped sections with every configuration variable commented out with its default value (except `FIGMA_TOKEN=`).

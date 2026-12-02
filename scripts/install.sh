@@ -75,10 +75,13 @@ else
 fi
 
 MANIFEST="$DEST/plugin/manifest.json"
-if [ -n "${WSL_DISTRO_NAME:-}" ]; then
-  MANIFEST="\\\\wsl.localhost\\$WSL_DISTRO_NAME$(printf '%s' "$MANIFEST" | tr '/' '\\')"
-fi
 echo
 echo "Last step, in Figma: Plugins → Development → Import plugin from manifest…"
-echo "  $MANIFEST"
+if [ -n "${WSL_DISTRO_NAME:-}" ]; then
+  WIN_MANIFEST="\\\\wsl.localhost\\$WSL_DISTRO_NAME$(printf '%s' "$MANIFEST" | tr '/' '\\')"
+  echo "  Figma Desktop on Windows: $WIN_MANIFEST"
+  echo "  Figma client inside Linux: $MANIFEST"
+else
+  echo "  $MANIFEST"
+fi
 echo "If you change FIG_BRIDGE_PORT, run the installer again and re-import the plugin in Figma."

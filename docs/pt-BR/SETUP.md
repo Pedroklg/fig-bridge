@@ -68,6 +68,7 @@ O Claude Code roda no Linux do WSL e o Figma Desktop roda no Windows. O WSL2 enc
    ```
    \\wsl.localhost\<distro>\home\<usuário>\.fig-bridge\plugin\manifest.json
    ```
+   (Se rodar um cliente Figma dentro do Linux/WSL, use o caminho Linux que o instalador também imprime: `/home/<usuário>/.fig-bridge/plugin/manifest.json`.)
 4. Se o plugin ficar em "Waiting for the server" mesmo com o Claude Code aberto, confira o arquivo `C:\Users\<usuário>\.wslconfig`:
    ```ini
    [wsl2]
@@ -136,29 +137,9 @@ Limitações: o plugin precisa estar aberto nesse arquivo (o Figma roda um plugi
 
 ## Configuração
 
-O arquivo é `~/.fig-bridge/.env` (Windows: `C:\Users\<usuário>\.fig-bridge\.env`), criado a partir de [.env.example](../../.env.example). Variáveis de ambiente têm prioridade sobre o arquivo; valores ausentes ou vazios usam o padrão.
+As configurações ficam em `~/.fig-bridge/.env` (Windows: `C:\Users\<usuário>\.fig-bridge\.env`), criado a partir de [.env.example](../../.env.example), onde cada variável está documentada com seu padrão. Valores ausentes ou vazios usam o padrão, e variáveis de ambiente têm prioridade sobre o arquivo.
 
-| Variável | Padrão | Para quê |
-| --- | --- | --- |
-| `FIGMA_TOKEN` | vazio | Token opcional que liga as tools REST |
-| `FIG_BRIDGE_OUT` | `./figma-exports` na pasta atual | Pasta de saída dos arquivos exportados |
-| `FIG_BRIDGE_SECRET` | gerado pelo instalador | Segredo compartilhado obrigatório nas requisições HTTP locais (gerado pelo instalador; não compartilhe) |
-| `FIG_BRIDGE_PORT` | `3790` | Porta local. Mudar exige rodar o instalador de novo e reimportar o plugin no Figma |
-| `FIG_BRIDGE_HOST` | `127.0.0.1` | Endereço de loopback em que o servidor local escuta (`127.0.0.1`, `localhost` ou `::1` apenas; outros valores caem para `127.0.0.1`) |
-| `FIG_BRIDGE_PREVIEW_MAX` | `1200` | Maior lado, em px, das prévias de imagem enviadas ao agente (o arquivo salvo mantém a escala pedida) |
-| `FIG_BRIDGE_MAX_TEXT` | `20000` | Máximo de caracteres de texto por chamada (a saída completa vai para arquivo) |
-| `FIG_BRIDGE_DEDUPE` | `1` | Responde com um aviso curto quando uma chamada idêntica não mudou (`1` liga, `0` desliga) |
-| `FIG_BRIDGE_REST_CACHE_HOURS` | `24` | Horas de cache das respostas da REST |
-| `FIG_BRIDGE_TIMEOUT_MS` | `120000` | Tempo máximo, em ms, esperando o plugin |
-| `FIG_BRIDGE_SKIP_PAGES` | veja `.env.example` | Regex (sem distinção de maiúsculas) dos nomes de páginas ignoradas pelo snapshot (use `^$` para não ignorar nenhuma) |
-| `FIG_BRIDGE_SCREEN_TYPES` | `FRAME,GROUP` | Tipos de nó (separados por vírgula) sempre tratados como tela pelo snapshot (ex.: `FRAME,GROUP,COMPONENT,COMPONENT_SET,INSTANCE`) |
-| `FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE` | `320` | Tamanho mínimo em px do menor lado para que um `COMPONENT` ou `INSTANCE` no topo também conte como tela (`0` desativa) |
-| `FIG_BRIDGE_SNAPSHOT_SCALE` | `2` | Escala padrão dos PNGs do snapshot |
-| `FIG_BRIDGE_SNAPSHOT_CSS_DEPTH` | `2` | Profundidade padrão do CSS no snapshot |
-| `FIG_BRIDGE_SNAPSHOT_LIMIT` | `40` | Máximo de telas refeitas por chamada MCP do snapshot (o CLI não tem limite, a menos que use `--limit`) |
-| `FIG_BRIDGE_PLUGIN_WAIT_SEC` | `120` | Segundos que o CLI do snapshot espera o plugin conectar |
-
-**Mudar a porta:** altere `FIG_BRIDGE_PORT` no `.env`, rode o instalador de novo (ele gera o plugin com a nova porta) e reimporte o plugin no Figma. Depois de editar o `.env`, feche e abra o Claude Code.
+Depois de editar o `.env`, reinicie o Claude Code; após mudar `FIG_BRIDGE_PORT` ou `FIG_BRIDGE_SECRET`, rode o instalador de novo e reabra (ou reimporte, no caso da porta) o plugin no Figma.
 
 ## Token (opcional)
 
