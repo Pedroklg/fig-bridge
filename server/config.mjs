@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 export const log = (...parts) => process.stderr.write(`[fig-bridge] ${parts.join(' ')}\n`);
 
 const home = process.env.FIG_BRIDGE_HOME || path.join(os.homedir(), '.fig-bridge');
