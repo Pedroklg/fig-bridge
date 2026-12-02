@@ -79,7 +79,7 @@ export function buildTools(hub) {
       inputSchema: schema({ nodeId: P.nodeId, url: P.url, scale: { type: 'number', default: 2 }, preview: { type: 'boolean', default: true, description: 'false = save only, do not return image' } }),
       run: async a => {
         const id = nodeIdFrom(a), scale = a.scale || 2;
-        const r = await call('export_png', { nodeId: id, scale, previewMax: config.previewMax }, a.file);
+        const r = await call('export_png', { nodeId: id, scale, previewMax: a.preview === false ? 0 : config.previewMax }, a.file);
         const file = save(`${safeName(id)}@${scale}x.png`, Buffer.from(r.value.file, 'base64'));
         const info = { type: 'text', text: `file: ${file} (${r.value.w}×${r.value.h} px${r.cached ? ', cached' : ''})` };
         if (a.preview === false) return { content: [info] };

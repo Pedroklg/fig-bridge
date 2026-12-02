@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Clarified the disconnected-plugin message returned by `status` and `pickClient` to instruct opening the file in Figma Desktop and keeping the plugin window open.
 - Increased the default `FIG_BRIDGE_SNAPSHOT_CSS_DEPTH` from `2` to `4` (`server/config.mjs`, `.env.example`, `docs/snapshot.md`).
 - Increased the text content limit in `treeText` and `cssText` (`server/format.mjs`) from 80 to 2000 characters while keeping the 80-character clip for node names.
+- Faster snapshot listing and screen extraction: `snapshot_list` now runs a synchronous structural hash per screen without async `summarize`/`getMainComponentAsync` calls, `snapshot` lists screens one page at a time (`pagesOnly` + `pageIds`) with per-page progress logging, `snapshot_screen` traverses each screen once (memoizing `getMainComponentAsync`, setting `figma.skipInvisibleInstanceChildren = true`, and overlapping `summarize`, bounded-concurrency `cssTree`, and `JSON_REST_V1`), and `find_nodes` uses `findAllWithCriteria` for type filters and early-exit DFS for name queries.
+- Screen PNGs (`export_png_bytes`) and section overviews (`export_section_overview`) now transfer as raw binary (`kind=bin`) between the plugin and hub instead of base64-encoded JSON.
 
 ### Fixed
 
@@ -44,6 +46,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Numeric settings in `.env` and environment variables are now range-validated (e.g. `FIG_BRIDGE_PORT` 1–65535, positive timeouts/scale, non-negative limits/CSS depth) with warnings and default fallbacks, unquoted inline `#` comments in `.env` are stripped, `server/index.mjs` handles startup failures cleanly and stops the hub on stdin close, and `FIG_BRIDGE_PREVIEW_MAX=0` safely skips preview downscaling.
 - `scripts/build-plugin.mjs` now preserves `$` sequences (such as `$&`) in custom `FIG_BRIDGE_SECRET` values and enforces `0600` permissions on `ui.html` when overwriting an existing file.
 - Plugin UI now reports serialization failures as error results and retries a failed `POST /result` once.
+- Incremental screen hashes now include image fill `imageHash`, gradient stops and transforms, effect parameters (type, radius, offset, color, spread, visibility), `rotation`, `opacity`, `blendMode`, `letterSpacing`, `lineHeight`, vector geometry lengths, and prototype `reactions` without changing `tree.txt` output (existing snapshots will perform one full rebuild after upgrading).
+- `snapshot_list` now descends into nested `SECTION` nodes (assigning each screen to its innermost section), `cssTree` enforces its 2000-node cap inside the child loop, and `export_png` with `preview: false` no longer renders a discarded preview PNG.
 
 ## [0.5.0] - 2026-12-01
 

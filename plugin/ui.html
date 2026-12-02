@@ -80,6 +80,8 @@ onmessage = e => {
         kind = 'error';
         body = `failed to serialize result: ${err && err.message ? err.message : err}`;
       }
+    } else if (kind === 'bin' && body && !(body instanceof Uint8Array)) {
+      body = new Uint8Array(body);
     }
     postResult(m.id, kind, body);
   }

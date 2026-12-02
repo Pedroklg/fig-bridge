@@ -17,7 +17,7 @@ const MAX_CACHE_BYTES = 50 * 1024 * 1024;
 const UNCACHED = new Set([
   'get_selection', 'info', 'get_tokens', 'resolve_tokens',
   'snapshot_screen', 'snapshot_list',
-  'export_png', 'export_batch', 'export_section_overview', 'export_svg', 'get_node_json',
+  'export_png', 'export_png_bytes', 'export_batch', 'export_section_overview', 'export_svg', 'get_node_json',
 ]);
 const ALLOWED_HOSTS = new Set([`127.0.0.1:${config.port}`, `localhost:${config.port}`, `[::1]:${config.port}`]);
 export const NO_FILE_MSG = 'no Figma file connected. In Figma Desktop open the file and run Plugins → Development → fig-bridge (keep its window open).';
@@ -189,30 +189,31 @@ export class Hub {
   async call(cmd, args = {}, file, opts = {}) {
     if (this.role === 'error') throw new Error(this.error);
     const noCache = typeof opts === 'boolean' ? opts : Boolean(opts?.noCache);
-    if (this.role === 'follower') return this.rpc(cmd, args, file, { noCache });
+    const timeoutMs = Number(opts?.timeoutMs) > 0 ? Number(opts.timeoutMs) : undefined;
+    if (this.role === 'follower') return this.rpc(cmd, args, file, { noCache, timeoutMs });
     if (cmd === '__status') return { value: await this.status() };
     const client = await this.pickClient(file);
     if (cmd === '__wait_selection') return { value: await this.waitSelection(client, args.timeoutSec), client };
-    if (UNCACHED.has(cmd) || client.v === '-1') return { value: await this.dispatch(client, cmd, args), client, cached: false };
+    if (UNCACHED.has(cmd) || client.v === '-1') return { value: await this.dispatch(client, cmd, args, timeoutMs), client, cached: false };
     const key = `${client.id}|${cmd}|${JSON.stringify(args)}`;
     const hit = this.cache.get(key);
     if (!noCache && hit && hit.v === client.v) return { value: hit.value, client, cached: true };
     const vBefore = client.v;
-    const value = await this.dispatch(client, cmd, args);
+    const value = await this.dispatch(client, cmd, args, timeoutMs);
     if (client.v === vBefore && client.v !== '-1') this.cacheSet(key, client.id, client.v, value);
     else this.cacheClearClient(client.id, client.v);
     return { value, client, cached: false };
   }
 
-  dispatch(client, cmd, args) {
+  dispatch(client, cmd, args, timeoutMs = config.timeoutMs) {
     return new Promise((resolve, reject) => {
       const id = String(++this.seq);
       const finish = fn => val => { clearTimeout(timer); client.inflight.delete(id); fn(val); };
       const timer = setTimeout(() => {
         this.pending.delete(id);
         client.inflight.delete(id);
-        reject(new Error(`timed out after ${config.timeoutMs / 1000}s waiting for plugin (${cmd})`));
-      }, config.timeoutMs);
+        reject(new Error(`timed out after ${timeoutMs / 1000}s waiting for plugin (${cmd})`));
+      }, timeoutMs);
       this.pending.set(id, { resolve: finish(resolve), reject: finish(reject) });
       client.queue.push({ id, cmd, args });
       client.waiter?.();
@@ -242,12 +243,13 @@ export class Hub {
   async rpc(cmd, args, file, opts = {}, retried = false) {
     if (this.role === 'leader') return this.call(cmd, args, file, opts);
     const noCache = typeof opts === 'boolean' ? opts : Boolean(opts?.noCache);
-    const timeoutMs = Math.max(config.timeoutMs, (Number(args?.timeoutSec) || 0) * 1000) + 15_000;
+    const reqTimeoutMs = Number(opts?.timeoutMs) > 0 ? Number(opts.timeoutMs) : undefined;
+    const timeoutMs = Math.max(reqTimeoutMs || config.timeoutMs, (Number(args?.timeoutSec) || 0) * 1000) + 15_000;
     try {
       const r = await fetch(`${this.base}/rpc`, {
         method: 'POST',
         headers: { 'X-Fig-Bridge-Secret': config.secret },
-        body: JSON.stringify({ cmd, args, file, noCache }),
+        body: JSON.stringify({ cmd, args, file, noCache, timeoutMs: reqTimeoutMs }),
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (r.status === 401) throw Object.assign(new Error('unauthorized (401): secret mismatch with leader; run the installer again and restart'), { remote: true });
@@ -360,9 +362,9 @@ export class Hub {
     }
 
     if (req.method === 'POST' && url.pathname === '/rpc') {
-      const { cmd, args, file, noCache } = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString());
+      const { cmd, args, file, noCache, timeoutMs } = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString());
       try {
-        const r = await this.call(cmd, args, file, { noCache });
+        const r = await this.call(cmd, args, file, { noCache, timeoutMs });
         const bin = Buffer.isBuffer(r.value);
         return json(200, { ok: true, kind: bin ? 'bin' : 'json', data: bin ? r.value.toString('base64') : r.value, cached: r.cached, client: r.client && { file: r.client.file, page: r.client.page, fileKey: r.client.fileKey } });
       } catch (e) { return json(200, { ok: false, error: e.message }); }

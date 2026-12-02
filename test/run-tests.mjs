@@ -209,6 +209,24 @@ ok(fs.readFileSync(path.join(snapDir, dialogDir, 'tree.txt'), 'utf8').includes('
 ok(!exists(`${dialogDir}/node.json`) && exists('screens/app/onboarding/task-list-20-2/node.json'), 'without json: removes node.json of updated screen and keeps others');
 ok(!exists('icons') && /close\*\* \(icon; id C:2\)/.test(fs.readFileSync(path.join(snapDir, 'components.md'), 'utf8')), 'without icons: removes icons/ and lists icon id');
 
+plugin.send({ type: 'mutate', id: '20:4', imageHash: 'img-hash-2' }); await sleep(300);
+r = await a.tool('snapshot');
+ok(a.txt(r).includes('1 updated') && a.txt(r).includes('1 unchanged'), 'changing imageHash updates only the affected screen');
+
+plugin.send({ type: 'mutate', id: '20:5', gradStop: { r: 0.5, g: 0.5, b: 0.1, a: 1 } }); await sleep(300);
+r = await a.tool('snapshot');
+ok(a.txt(r).includes('1 updated') && a.txt(r).includes('1 unchanged'), 'changing gradient stop updates only the affected screen');
+
+plugin.send({ type: 'mutate', id: '10:1', effectRadius: 24 }); await sleep(300);
+r = await a.tool('snapshot');
+ok(a.txt(r).includes('1 updated') && a.txt(r).includes('1 unchanged'), 'changing effect radius updates only the affected screen');
+
+plugin.send({ type: 'mutate', id: 'I10:2;1:1', reactionDest: '10:1' }); await sleep(300);
+r = await a.tool('snapshot');
+ok(a.txt(r).includes('1 updated') && a.txt(r).includes('1 unchanged'), 'changing reaction updates only the affected screen');
+plugin.send({ type: 'mutate', id: 'I10:2;1:1', reactionDest: '20:2' }); await sleep(300);
+await a.tool('snapshot');
+
 const mBackslash = JSON.parse(fs.readFileSync(path.join(snapDir, 'manifest.json'), 'utf8'));
 for (const s of Object.values(mBackslash.screens)) s.dir = s.dir.replace(/\//g, '\\');
 for (const s of Object.values(mBackslash.sections)) s.dir = s.dir.replace(/\//g, '\\');
@@ -713,19 +731,21 @@ const unitCheck = await new Promise(res => {
       async call(cmd, args) {
         if (cmd === 'info') return { value: { file: 'UnitApp' }, client: { fileKey: 'K1' } };
         if (cmd === 'snapshot_list') {
+          if (args.pagesOnly) return { value: [{ id: 'p1', name: 'App', sections: [], screens: [] }] };
           const screens = [
             { id: 's1', name: 'Same | Name\\nOne', type: 'FRAME', w: 100, h: 100, section: 'Onboarding', sectionId: 'sec1', hash: 'h1-' + hashMode },
             { id: 's2', name: 'Same | Name\\nOne', type: 'FRAME', w: 100, h: 100, section: 'Onboarding', sectionId: 'sec2', hash: 'h2-' + hashMode },
           ];
           if (!removedThird) screens.push({ id: 's3', name: 'Extra', type: 'FRAME', w: 100, h: 100, section: 'Onboarding', sectionId: 'sec2', hash: 'h3-' + hashMode });
-          return { value: [{ id: 'p1', name: 'App', sections: [{ id: 'sec1', name: 'Onboarding', w: 200, h: 200 }, { id: 'sec2', name: 'Onboarding', w: 200, h: 200 }], screens }] };
+          const allPages = [{ id: 'p1', name: 'App', sections: [{ id: 'sec1', name: 'Onboarding', w: 200, h: 200 }, { id: 'sec2', name: 'Onboarding', w: 200, h: 200 }], screens }];
+          return { value: args.pageIds ? allPages.filter(p => args.pageIds.includes(p.id)) : allPages };
         }
         if (cmd === 'snapshot_screen') {
           screenCalls.push(args.nodeId);
           if (disconnectOnSecond && screenCalls.length === 2) throw new Error('the fig-bridge plugin in "UnitApp" closed');
           return {
             value: {
-              w: 1, h: 1, png: png1, hash: (args.nodeId === 's1' ? 'h1-' : args.nodeId === 's2' ? 'h2-' : 'h3-') + hashMode,
+              w: 1, h: 1, hash: (args.nodeId === 's1' ? 'h1-' : args.nodeId === 's2' ? 'h2-' : 'h3-') + hashMode,
               tree: { id: args.nodeId, name: 'Root', type: 'FRAME', children: [{ id: args.nodeId + 't', name: 'T', type: 'TEXT', text: 'Hi', font: 'Inter Regular 14', color: '#112233' }] },
               css: [], styles: ['st1'], vars: [],
               flows: [{ fromId: 'f1', from: 'Btn', trigger: 'ON_HOVER', destId: null, navigation: 'CHANGE_TO' }],
@@ -734,9 +754,10 @@ const unitCheck = await new Promise(res => {
             },
           };
         }
+        if (cmd === 'export_png_bytes') return { value: Buffer.from(png1, 'base64') };
         if (cmd === 'export_section_overview') {
           overviewCalls.push(args.nodeId);
-          return { value: args.nodeId === 'sec1' ? png1 : png2 };
+          return { value: Buffer.from(args.nodeId === 'sec1' ? png1 : png2, 'base64') };
         }
         if (cmd === 'get_tokens') {
           if (failTokens) throw new Error('tokens failed');
@@ -831,12 +852,11 @@ const unitCheck = await new Promise(res => {
     const stubDeletedPage = {
       async call(cmd, args) {
         if (cmd === 'snapshot_list') {
-          return {
-            value: [
-              { id: 'p1', name: 'App', skipped: 'not in filter', sections: [], screens: [] },
-              { id: 'p2', name: 'Extra', sections: [], screens: [{ id: 's9', name: 'P2Screen', type: 'FRAME', w: 100, h: 100, hash: 'h9' }] },
-            ],
-          };
+          const pagesAll = [
+            { id: 'p1', name: 'App', skipped: 'not in filter', sections: [], screens: [] },
+            { id: 'p2', name: 'Extra', sections: [], screens: args.pagesOnly ? [] : [{ id: 's9', name: 'P2Screen', type: 'FRAME', w: 100, h: 100, hash: 'h9' }] },
+          ];
+          return { value: args.pageIds ? pagesAll.filter(p => args.pageIds.includes(p.id)) : pagesAll };
         }
         return stubHub.call(cmd, args);
       },
@@ -933,7 +953,7 @@ const hubCheck = await new Promise(res => {
         }
       })();
       await sleep(100);
-      for (const cmd of ['snapshot_screen', 'snapshot_list', 'export_png', 'export_batch', 'export_section_overview', 'export_svg', 'get_node_json', 'get_tokens', 'resolve_tokens']) {
+      for (const cmd of ['snapshot_screen', 'snapshot_list', 'export_png', 'export_png_bytes', 'export_batch', 'export_section_overview', 'export_svg', 'get_node_json', 'get_tokens', 'resolve_tokens']) {
         const res = await hub.call(cmd, { nodeId: '1:1' });
         assert.equal(res.cached, false);
       }
@@ -1063,7 +1083,7 @@ const hubCheck = await new Promise(res => {
       const uiCtx = vm.createContext({
         document: { getElementById: () => ({ textContent: '' }) },
         parent: { postMessage() {} },
-        fetch: fakeFetch, URLSearchParams, setTimeout, clearTimeout, encodeURIComponent,
+        fetch: fakeFetch, URLSearchParams, setTimeout, clearTimeout, encodeURIComponent, Uint8Array,
         Date, Math, String, Number, Object, Array, Promise, Error, JSON, console,
       });
       vm.runInContext(uiScript, uiCtx);
@@ -1163,6 +1183,329 @@ const followCheck = await new Promise(res => {
 });
 const followOk = followCheck.code === 0 && followCheck.out.includes('FOLLOW_OK');
 ok(followOk, `follower long wait_for_selection, TimeoutError non-takeover, and single-promise failover${followOk ? '' : `: ${followCheck.err || followCheck.out}`}`);
+
+const portPerf = await freePort();
+const perfCheck = await new Promise(res => {
+  const perfScript = `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import vm from 'node:vm';
+    import zlib from 'node:zlib';
+    import { config } from ${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)};
+    import { Hub } from ${JSON.stringify(new URL('../server/hub.mjs', import.meta.url).href)};
+    import { snapshot } from ${JSON.stringify(new URL('../server/snapshot.mjs', import.meta.url).href)};
+    import { buildTools } from ${JSON.stringify(new URL('../server/tools.mjs', import.meta.url).href)};
+
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const codeSrc = fs.readFileSync(${JSON.stringify(path.join(root, 'plugin/code.js'))}, 'utf8');
+    const uiSrc = fs.readFileSync(${JSON.stringify(path.join(root, 'plugin/ui.html'))}, 'utf8');
+
+    function makePng(w, h, fillByte) {
+      const crc = buf => { let c = ~0; for (const b of buf) { c ^= b; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); } return ~c >>> 0; };
+      const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+      const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+      const raw = Buffer.alloc((w * 3 + 1) * h, fillByte);
+      for (let y = 0; y < h; y++) raw[y * (w * 3 + 1)] = 0;
+      return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+    }
+
+    function createPluginHost(docSpec) {
+      let mainLookups = 0;
+      let exportCalls = {};
+      let criteriaCalls = [];
+      let visitedInFind = 0;
+      let cssActive = 0, cssMaxActive = 0;
+      const expectedPngs = new Map();
+      const mains = {
+        btn: { id: 'M:1', name: 'Primary', parent: { type: 'COMPONENT_SET', name: 'Btn' }, width: 100, height: 32, findOne: () => ({ type: 'TEXT' }) },
+      };
+      const mk = (o, parent) => {
+        const n = Object.assign({ visible: true, x: 0, y: 0, parent }, o);
+        if (o.trackVisit) {
+          const realName = o.name;
+          Object.defineProperty(n, 'name', { get() { visitedInFind++; return realName; }, enumerable: true });
+        }
+        if (o.children) n.children = o.children.map(k => mk(k, n));
+        if (o.type === 'INSTANCE') {
+          Object.defineProperty(n, 'mainComponent', { get() { throw new Error('dynamic-page sync mainComponent not allowed'); } });
+        }
+        n.getMainComponentAsync = async () => { mainLookups++; return n.type === 'INSTANCE' ? mains.btn : null; };
+        n.getCSSAsync = async () => {
+          cssActive++;
+          if (cssActive > cssMaxActive) cssMaxActive = cssActive;
+          await new Promise(r => setImmediate(r));
+          cssActive--;
+          return { width: n.width + 'px' };
+        };
+        n.exportAsync = async s => {
+          exportCalls[n.id] = (exportCalls[n.id] || 0) + 1;
+          if (s.format === 'SVG_STRING') return '<svg/>';
+          if (s.format === 'JSON_REST_V1') return { document: { id: n.id } };
+          const c = s.constraint || { type: 'SCALE', value: 1 };
+          const scale = c.type === 'SCALE' ? c.value : c.type === 'WIDTH' ? c.value / n.width : c.value / n.height;
+          const bytes = makePng(Math.max(1, Math.round(n.width * scale)), Math.max(1, Math.round(n.height * scale)), (n.id.charCodeAt(0) + n.id.length * 17) & 255);
+          expectedPngs.set(n.id + '@' + c.type + ':' + c.value, bytes);
+          return bytes;
+        };
+        n.findAll = fn => { const out = []; const w = x => { for (const k of x.children || []) { if (fn(k)) out.push(k); w(k); } }; w(n); return out; };
+        n.findAllWithCriteria = opts => {
+          criteriaCalls.push({ page: n.id, types: opts.types });
+          const set = new Set(opts.types || []);
+          return n.findAll(k => set.has(k.type));
+        };
+        n.on = () => {};
+        n.off = () => {};
+        return n;
+      };
+      const doc = mk(docSpec, null);
+      const byId = new Map();
+      (function idx(x) { byId.set(x.id, x); (x.children || []).forEach(idx); })(doc);
+      const ui = { onmessage: null };
+      const figma = {
+        mixed: Symbol('mixed'), root: doc, fileKey: 'PERFKEY', editorType: 'figma', skipInvisibleInstanceChildren: false,
+        get currentPage() { return Object.assign(doc.children[0], { selection: [] }); },
+        showUI() {}, on() {},
+        ui: { postMessage: () => {}, set onmessage(fn) { ui.onmessage = fn; } },
+        getNodeByIdAsync: async id => byId.get(id) || null,
+        loadAllPagesAsync: async () => {},
+        base64Encode: u8 => Buffer.from(u8).toString('base64'),
+        variables: { getLocalVariablesAsync: async () => [], getLocalVariableCollectionsAsync: async () => [], getVariableByIdAsync: async () => null, getVariableCollectionByIdAsync: async () => null },
+        getStyleByIdAsync: async () => null,
+        getLocalTextStylesAsync: async () => [], getLocalPaintStylesAsync: async () => [], getLocalEffectStylesAsync: async () => [],
+      };
+      let seq = 0;
+      const runCmd = (cmd, args = {}) => new Promise((resolve, reject) => {
+        const id = String(++seq);
+        const origPost = figma.ui.postMessage;
+        figma.ui.postMessage = m => {
+          if (m && m.type === 'result' && m.id === id) {
+            figma.ui.postMessage = origPost;
+            if (m.kind === 'error') reject(new Error(m.value));
+            else resolve(m);
+          } else origPost(m);
+        };
+        ui.onmessage({ type: 'job', job: { id, cmd, args } });
+      });
+      vm.runInNewContext(codeSrc, { figma, __html__: '', console, Promise, Object, Math, String, Number, Array, DataView, Uint8Array, Map, Set, Error, JSON, Symbol });
+      return {
+        figma, doc, byId, ui, runCmd, expectedPngs,
+        get mainLookups() { return mainLookups; }, resetMainLookups() { mainLookups = 0; },
+        exportCalls, criteriaCalls,
+        get visitedInFind() { return visitedInFind; }, resetVisited() { visitedInFind = 0; },
+        get cssMaxActive() { return cssMaxActive; }, resetCssMax() { cssMaxActive = 0; },
+      };
+    }
+
+    const solid = (r, g, b) => [{ type: 'SOLID', visible: true, color: { r, g, b }, opacity: 1 }];
+    const baseSpec = () => ({
+      id: '0:0', name: 'PerfApp', type: 'DOCUMENT', children: [
+        { id: 'P:1', name: 'Main', type: 'PAGE', children: [
+          { id: 'S:1', name: 'Screen A', type: 'FRAME', width: 320, height: 240, rotation: 0, opacity: 1, blendMode: 'NORMAL',
+            fills: solid(1, 1, 1),
+            effects: [{ type: 'DROP_SHADOW', visible: true, radius: 6, offset: { x: 0, y: 2 }, color: { r: 0, g: 0, b: 0, a: 0.2 }, spread: 1 }],
+            children: [
+              { id: 'N:img', name: 'Photo', type: 'RECTANGLE', width: 100, height: 80, fills: [{ type: 'IMAGE', visible: true, imageHash: 'hA', scaleMode: 'FILL', opacity: 1 }] },
+              { id: 'N:grad', name: 'Grad', type: 'RECTANGLE', width: 100, height: 40, fills: [{ type: 'GRADIENT_LINEAR', visible: true, opacity: 1, gradientTransform: [[1, 0, 0], [0, 1, 0]], gradientStops: [{ position: 0, color: { r: 0, g: 0, b: 1, a: 1 } }, { position: 1, color: { r: 1, g: 0, b: 0, a: 1 } }] }] },
+              { id: 'N:vec', name: 'Icon', type: 'VECTOR', width: 24, height: 24, vectorPaths: [{ windingRule: 'NONZERO', data: 'M 0 0 L 10 10' }], fillGeometry: [{ windingRule: 'NONZERO', data: 'M 0 0 L 10 10' }] },
+              { id: 'N:txt', name: 'Label', type: 'TEXT', width: 80, height: 20, characters: 'Hello', fontName: { family: 'Inter', style: 'Regular' }, fontSize: 14, lineHeight: { unit: 'PIXELS', value: 20 }, letterSpacing: { value: 0.5, unit: 'PIXELS' }, fills: solid(0, 0, 0), reactions: [{ trigger: { type: 'ON_CLICK' }, actions: [{ type: 'NODE', destinationId: 'S:2', navigation: 'NAVIGATE' }] }] },
+              { id: 'N:inst', name: 'CTA', type: 'INSTANCE', width: 100, height: 32, componentProperties: { 'Label#1': { type: 'TEXT', value: 'Go' } }, children: [{ id: 'N:inst:hid', name: 'Hid', type: 'TEXT', visible: false, characters: 'Secret', fontName: { family: 'Inter', style: 'Regular' }, fontSize: 12, fills: solid(0, 0, 0) }] },
+            ],
+          },
+          { id: 'SEC:outer', name: 'Outer', type: 'SECTION', width: 2000, height: 1000, children: [
+            { id: 'S:outer', name: 'Outer Screen', type: 'FRAME', width: 320, height: 240, children: [] },
+            { id: 'SEC:inner', name: 'Inner', type: 'SECTION', width: 800, height: 600, children: [
+              { id: 'S:2', name: 'Inner Screen', type: 'FRAME', width: 320, height: 240, children: [] },
+            ] },
+          ] },
+          { id: 'F:wide', name: 'Wide', type: 'FRAME', width: 100, height: 100, visible: false, children: Array.from({ length: 2500 }, (_, i) => ({ id: 'W:' + i, name: 'Item ' + i, type: 'RECTANGLE', width: 10, height: 10, trackVisit: true })) },
+        ] },
+        { id: 'P:2', name: 'Checkout', type: 'PAGE', children: [
+          { id: 'S:3', name: 'Cart', type: 'FRAME', width: 320, height: 240, children: [{ id: 'T:cart', name: 'Cart title', type: 'TEXT', width: 80, height: 20, characters: 'Cart', fontName: { family: 'Inter', style: 'Bold' }, fontSize: 16, fills: solid(0, 0, 0) }] },
+        ] },
+        { id: 'P:skip', name: 'Drafts', type: 'PAGE', children: [
+          { id: 'S:skip', name: 'Draft 1', type: 'FRAME', width: 320, height: 240, children: [] },
+        ] },
+      ],
+    });
+
+    // A. Hash determinism, visual sensitivity, summarize unchanged, memoized mainComponent, skipInvisibleInstanceChildren, cssTree cap & concurrency, find_nodes early exit
+    const h1 = createPluginHost(baseSpec());
+    const h2 = createPluginHost(baseSpec());
+    const list1 = (await h1.runCmd('snapshot_list', {})).value;
+    const list2 = (await h2.runCmd('snapshot_list', {})).value;
+    assert.equal(h1.mainLookups, 0, 'snapshot_list does not call getMainComponentAsync');
+    assert.equal(h1.figma.skipInvisibleInstanceChildren, true, 'snapshot_list sets skipInvisibleInstanceChildren=true');
+    const hashA1 = list1[0].screens.find(s => s.id === 'S:1').hash;
+    const hashA2 = list2[0].screens.find(s => s.id === 'S:1').hash;
+    assert.equal(hashA1, hashA2, 'identical document produces identical hash across runs');
+
+    // Nested section check
+    const innerScreen = list1[0].screens.find(s => s.id === 'S:2');
+    assert.equal(innerScreen.section, 'Inner');
+    assert.equal(innerScreen.sectionId, 'SEC:inner');
+
+    // snapshot_screen: same hash, no png field, single main lookup per instance
+    const metaA = (await h1.runCmd('snapshot_screen', { nodeId: 'S:1', cssDepth: 2 })).value;
+    assert.equal(metaA.hash, hashA1, 'snapshot_screen hash matches snapshot_list hash');
+    assert.equal('png' in metaA, false, 'snapshot_screen omits png');
+    assert.equal(h1.mainLookups, 1, 'snapshot_screen resolves mainComponent once per instance');
+    const baseTreeStr = JSON.stringify(metaA.tree);
+
+    // Every visual change changes hash without changing summarize output (for non-summary props)
+    const mutations = [
+      ['imageHash', d => { d.get('N:img').fills[0].imageHash = 'hB'; }],
+      ['gradStop', d => { d.get('N:grad').fills[0].gradientStops[0].position = 0.25; }],
+      ['gradTransform', d => { d.get('N:grad').fills[0].gradientTransform = [[0, 1, 0], [-1, 0, 0]]; }],
+      ['effectRadius', d => { d.get('S:1').effects[0].radius = 18; }],
+      ['effectOffset', d => { d.get('S:1').effects[0].offset = { x: 4, y: 8 }; }],
+      ['effectColor', d => { d.get('S:1').effects[0].color = { r: 1, g: 0, b: 0, a: 0.5 }; }],
+      ['effectSpread', d => { d.get('S:1').effects[0].spread = 5; }],
+      ['effectVisible', d => { d.get('S:1').effects[0].visible = false; }],
+      ['rotation', d => { d.get('S:1').rotation = 15; }],
+      ['opacity', d => { d.get('S:1').opacity = 0.75; }],
+      ['blendMode', d => { d.get('S:1').blendMode = 'MULTIPLY'; }],
+      ['letterSpacing', d => { d.get('N:txt').letterSpacing = { value: 2, unit: 'PIXELS' }; }],
+      ['lineHeight', d => { d.get('N:txt').lineHeight = { unit: 'PIXELS', value: 28 }; }],
+      ['vectorPaths', d => { d.get('N:vec').vectorPaths = [{ windingRule: 'NONZERO', data: 'M 0 0 L 10 10 L 20 0' }]; }],
+      ['fillGeometry', d => { d.get('N:vec').fillGeometry = [{ windingRule: 'NONZERO', data: 'M 0 0' }, { windingRule: 'NONZERO', data: 'M 1 1' }]; }],
+      ['reactions', d => { d.get('N:txt').reactions[0].actions[0].destinationId = 'S:outer'; }],
+    ];
+    for (const [label, fn] of mutations) {
+      const m = createPluginHost(baseSpec());
+      fn(m.byId);
+      const ml = (await m.runCmd('snapshot_list', {})).value;
+      const newHash = ml[0].screens.find(s => s.id === 'S:1').hash;
+      assert.notEqual(newHash, hashA1, 'hash changes on ' + label);
+      if (['imageHash', 'gradStop', 'gradTransform', 'effectRadius', 'effectOffset', 'effectColor', 'effectSpread', 'rotation', 'blendMode', 'letterSpacing', 'vectorPaths', 'fillGeometry', 'reactions'].includes(label)) {
+        const treeAfter = JSON.stringify((await m.runCmd('snapshot_screen', { nodeId: 'S:1', cssDepth: 1 })).value.tree);
+        assert.equal(treeAfter, baseTreeStr, 'summarize output unchanged for ' + label);
+      }
+    }
+
+    // skipInvisibleInstanceChildren restored on includeHidden
+    await h1.runCmd('get_tree', { nodeId: 'S:1', includeHidden: true });
+    assert.equal(h1.figma.skipInvisibleInstanceChildren, false, 'get_tree includeHidden sets skipInvisibleInstanceChildren=false');
+    await h1.runCmd('get_tree', { nodeId: 'S:1', includeHidden: false });
+    assert.equal(h1.figma.skipInvisibleInstanceChildren, true, 'get_tree without includeHidden sets skipInvisibleInstanceChildren=true');
+
+    // cssTree exact 2000-node cap and bounded concurrency (<= 6)
+    h1.resetCssMax();
+    const wideCss = (await h1.runCmd('get_css', { nodeId: 'F:wide', depth: 2, includeHidden: true })).value;
+    assert.equal(wideCss.length, 2000, 'cssTree stops at exact 2000-node cap');
+    assert.ok(h1.cssMaxActive > 1 && h1.cssMaxActive <= 6, 'cssTree uses bounded concurrency <= 6 (got ' + h1.cssMaxActive + ')');
+
+    // find_nodes: manual DFS early exit on name query, findAllWithCriteria on type query
+    h1.resetVisited();
+    const byName = (await h1.runCmd('find_nodes', { name: 'Item', limit: 3 })).value;
+    assert.equal(byName.length, 3);
+    assert.ok(h1.visitedInFind < 20, 'find_nodes name query with limit=3 stopped early (visited ' + h1.visitedInFind + ' of 2500)');
+    h1.criteriaCalls.length = 0;
+    const byType = (await h1.runCmd('find_nodes', { type: 'TEXT', limit: 1 })).value;
+    assert.equal(byType.length, 1);
+    assert.equal(h1.criteriaCalls.length, 1, 'find_nodes with type used findAllWithCriteria and stopped after page 1');
+    assert.deepEqual([...h1.criteriaCalls[0].types], ['TEXT']);
+
+    // B. End-to-end Hub + real ui.html + real code.js: kind=bin, byte-identical PNGs, chunked per-page listing with limit, export_png preview:false, follower binary RPC
+    const hub = new Hub();
+    const resultKinds = [];
+    const origRoute = hub.route.bind(hub);
+    hub.route = (req, res) => {
+      if (req.method === 'POST' && req.url.startsWith('/result')) {
+        const u = new URL(req.url, hub.base);
+        resultKinds.push({ id: u.searchParams.get('id'), kind: u.searchParams.get('kind') });
+      }
+      return origRoute(req, res);
+    };
+    await hub.start();
+    assert.equal(hub.role, 'leader');
+
+    const live = createPluginHost(baseSpec());
+    // Wire live plugin to real plugin/ui.html script talking to hub
+    const uiScript = uiSrc.match(/<script>([\\s\\S]*?)<\\/script>/)[1]
+      .replaceAll('http://localhost:__PORT__', () => hub.base)
+      .replaceAll('__SECRET__', () => config.secret);
+    const uiCtx = vm.createContext({
+      document: { getElementById: () => ({ textContent: '' }) },
+      parent: { postMessage: m => { if (m && m.pluginMessage) setTimeout(() => live.ui.onmessage?.(m.pluginMessage), 0); } },
+      fetch, URLSearchParams, setTimeout, clearTimeout, encodeURIComponent, Uint8Array,
+      Date, Math, String, Number, Object, Array, Promise, Error, JSON, console,
+    });
+    vm.runInContext(uiScript, uiCtx);
+    live.figma.ui.postMessage = m => setTimeout(() => uiCtx.onmessage?.({ data: { pluginMessage: m } }), 0);
+    live.figma.ui.postMessage({ type: 'info', file: 'PerfApp', key: 'PERFKEY', page: 'Main', v: '1' });
+    for (let i = 0; i < 40 && !(await hub.status()).files.length; i++) await sleep(50);
+    assert.equal((await hub.status()).files.length, 1, 'live plugin connected to hub');
+
+    // Intercept hub.call to inspect chunked snapshot_list calls
+    const listCalls = [];
+    const origCall = hub.call.bind(hub);
+    hub.call = (cmd, args, file, opts) => {
+      if (cmd === 'snapshot_list') listCalls.push(args);
+      return origCall(cmd, args, file, opts);
+    };
+
+    const workDir = path.join(${JSON.stringify(tmp)}, 'perf-snap');
+    fs.mkdirSync(workDir, { recursive: true });
+    const s1 = await snapshot(hub, { root: workDir, limit: 2, skipPattern: 'draft' });
+    assert.equal(s1.created, 2);
+    assert.equal(s1.pending, 2);
+    assert.equal(listCalls.length, 3, '1 pagesOnly call + 2 per-page calls (skipped page not fetched)');
+    assert.equal(listCalls[0].pagesOnly, true);
+    assert.deepEqual(listCalls[1].pageIds, ['P:1']);
+    assert.deepEqual(listCalls[2].pageIds, ['P:2']);
+
+    const s2 = await snapshot(hub, { root: workDir, limit: 10, skipPattern: 'draft' });
+    assert.equal(s2.created, 2);
+    assert.equal(s2.unchanged, 2);
+    assert.equal(s2.pending, 0);
+
+    // Verify kind=bin was used for PNGs and files on disk are byte-identical to mock exportAsync output
+    const binCount = resultKinds.filter(x => x.kind === 'bin').length;
+    assert.ok(binCount >= 6, 'export_png_bytes (4) and export_section_overview (2) traveled as kind=bin (got ' + binCount + ')');
+    const snapBase = path.join(workDir, '.figma', 'perfapp');
+    const mSnap = JSON.parse(fs.readFileSync(path.join(snapBase, 'manifest.json'), 'utf8'));
+    assert.equal(mSnap.screens['S:2'].section, 'Inner');
+    assert.equal(mSnap.screens['S:2'].sectionId, 'SEC:inner');
+    assert.ok(mSnap.screens['S:2'].dir.includes('/inner/inner-screen-S-2'));
+    assert.ok(fs.readFileSync(path.join(snapBase, 'INDEX.md'), 'utf8').includes('### Section "Inner"'));
+    const writtenScreenPng = fs.readFileSync(path.join(snapBase, mSnap.screens['S:1'].dir, 'screen.png'));
+    const expectedScreenPng = Buffer.from(live.expectedPngs.get('S:1@SCALE:2'));
+    assert.equal(Buffer.compare(writtenScreenPng, expectedScreenPng), 0, 'screen.png is byte-identical to mock exportAsync Uint8Array');
+    const writtenOverviewPng = fs.readFileSync(path.join(snapBase, mSnap.sections['SEC:inner'].dir, '_overview.png'));
+    const expectedOverviewPng = Buffer.from(live.expectedPngs.get('SEC:inner@SCALE:0.5'));
+    assert.equal(Buffer.compare(writtenOverviewPng, expectedOverviewPng), 0, '_overview.png is byte-identical to mock exportAsync Uint8Array');
+
+    // Follower binary RPC returns byte-identical Buffer
+    const follower = new Hub();
+    await follower.start();
+    assert.equal(follower.role, 'follower');
+    const fPng = (await follower.call('export_png_bytes', { nodeId: 'S:1', scale: 2 })).value;
+    assert.ok(Buffer.isBuffer(fPng) && Buffer.compare(fPng, expectedScreenPng) === 0, 'follower receives binary Buffer byte-identical to exportAsync');
+    follower.stop();
+
+    // export_png with preview:false does not call exportAsync twice (on wide node SEC:outer 2000x1000 @2x = 4000x2000 > previewMax 1200)
+    const tools = buildTools(hub);
+    const exportPngTool = tools.find(t => t.name === 'export_png');
+    live.exportCalls['SEC:outer'] = 0;
+    await exportPngTool.run({ nodeId: 'SEC:outer', scale: 2, preview: false });
+    assert.equal(live.exportCalls['SEC:outer'], 1, 'export_png with preview:false calls exportAsync only once');
+    live.exportCalls['SEC:outer'] = 0;
+    await exportPngTool.run({ nodeId: 'SEC:outer', scale: 2, preview: true });
+    assert.equal(live.exportCalls['SEC:outer'], 2, 'export_png with preview:true calls exportAsync twice when over previewMax');
+
+    hub.stop();
+    console.log('PERF_OK');
+    process.exit(0);
+  `;
+  const c = spawn('node', ['--input-type=module', '-e', perfScript], { env: { ...env, FIG_BRIDGE_PORT: String(portPerf) }, cwd: proj });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+const perfOk = perfCheck.code === 0 && perfCheck.out.includes('PERF_OK');
+ok(perfOk, `sync hash, visual changes, memoized traversal, kind=bin PNGs, preview:false, find_nodes early exit, nested sections, per-page listing${perfOk ? '' : `: ${perfCheck.err || perfCheck.out}`}`);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures ? `\n${failures} failure(s)` : '\nall tests passed');

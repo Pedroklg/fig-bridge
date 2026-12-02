@@ -56,22 +56,29 @@ function ensureGitignore(root) {
 }
 
 async function listScreens(hub, { file, pages, skipPattern, screenTypes, componentScreenMinSize }, prev) {
-  const listing = (await hub.call('snapshot_list', { pages, skipPattern, screenTypes, componentScreenMinSize }, file)).value;
+  const pageIndex = (await hub.call('snapshot_list', { pages, skipPattern, pagesOnly: true }, file)).value;
+  const activePages = pageIndex.filter(p => !p.skipped);
   const all = [];
   const sections = {};
   const carriedScreens = {};
   const skippedPages = [];
+  let listed = 0;
 
-  for (const page of listing) {
-    if (page.skipped) {
-      skippedPages.push(`${page.name} (${page.skipped})`);
-      if (page.skipped === 'not in filter' && prev) {
-        const onPage = item => (item.pageId ? item.pageId === page.id : item.page === page.name);
+  for (const pageMeta of pageIndex) {
+    if (pageMeta.skipped) {
+      skippedPages.push(`${pageMeta.name} (${pageMeta.skipped})`);
+      if (pageMeta.skipped === 'not in filter' && prev) {
+        const onPage = item => (item.pageId ? item.pageId === pageMeta.id : item.page === pageMeta.name);
         for (const [id, sec] of Object.entries(prev.sections || {})) if (onPage(sec)) sections[id] = sec;
         for (const [id, sc] of Object.entries(prev.screens || {})) if (onPage(sc)) carriedScreens[id] = sc;
       }
       continue;
     }
+
+    log(`listing page ${++listed}/${activePages.length}: ${pageMeta.name}`);
+    const pageRes = (await hub.call('snapshot_list', { pages, skipPattern, screenTypes, componentScreenMinSize, pageIds: [pageMeta.id] }, file)).value;
+    const page = pageRes.find(p => p.id === pageMeta.id) || pageRes[0];
+    if (!page || page.skipped) continue;
 
     const slugCounts = new Map();
     for (const sec of page.sections) {
@@ -129,9 +136,15 @@ async function buildScreens({ hub, file, base, all, prev, manifest, stats, scale
       continue;
     }
     log(`snapshot ${done + 1}: ${s.page} / ${s.section ? s.section + ' / ' : ''}${s.name}`);
-    let r;
+    let r, pngBuf;
     try {
-      r = (await hub.call('snapshot_screen', { nodeId: s.id, scale, json, cssDepth }, file)).value;
+      const [metaRes, pngRes] = await Promise.all([
+        hub.call('snapshot_screen', { nodeId: s.id, scale, json, cssDepth }, file),
+        hub.call('export_png_bytes', { nodeId: s.id, scale }, file),
+      ]);
+      r = metaRes.value;
+      const raw = pngRes.value;
+      pngBuf = Buffer.isBuffer(raw) ? raw : raw instanceof Uint8Array ? Buffer.from(raw) : Buffer.from(raw, 'base64');
     } catch (e) {
       if (isDisconnected(e.message)) {
         log(`  aborted: ${e.message}`);
@@ -155,17 +168,19 @@ async function buildScreens({ hub, file, base, all, prev, manifest, stats, scale
       continue;
     }
     if (old && old.dir !== s.dir) safeRmScreenDir(base, old.dir);
-    write(base, `${s.dir}/screen.png`, Buffer.from(r.png, 'base64'));
+    write(base, `${s.dir}/screen.png`, pngBuf);
     write(base, `${s.dir}/tree.txt`, treeText(r.tree) + '\n');
     write(base, `${s.dir}/css.txt`, cssText(r.css) + '\n');
     if (json && r.json) write(base, `${s.dir}/node.json`, JSON.stringify(r.json));
     else fs.rmSync(fsPath(base, `${s.dir}/node.json`), { force: true });
     for (const c of r.instances) manifest.components[c.id] = { name: c.name, set: c.set, w: c.w, h: c.h, icon: c.icon };
+    const pngW = pngBuf.length >= 24 ? pngBuf.readUInt32BE(16) : (r.w || s.w);
+    const pngH = pngBuf.length >= 24 ? pngBuf.readUInt32BE(20) : (r.h || s.h);
     manifest.screens[s.id] = {
       fmt: FORMAT, name: s.name, page: s.page, pageId: s.pageId,
       section: s.section || null, sectionId: s.sectionId || null,
       dir: s.dir, hash: r.hash, scale, cssDepth, json: Boolean(json && r.json),
-      styles: r.styles || [], vars: r.vars || [], w: s.w, h: s.h, png: `${r.w}×${r.h}`,
+      styles: r.styles || [], vars: r.vars || [], w: s.w, h: s.h, png: `${pngW}×${pngH}`,
       flows: r.flows, instances: Object.fromEntries(r.instances.map(c => [c.id, c.count])),
       observed: observeTree(r.tree),
     };
@@ -201,7 +216,9 @@ async function writeOverviews({ hub, file, base, manifest, changedSections }) {
     const rel = `${posixPath(sec.dir)}/_overview.png`;
     if (!changedSections.has(id) && fs.existsSync(fsPath(base, rel))) continue;
     try {
-      write(base, rel, Buffer.from((await hub.call('export_section_overview', { nodeId: id, scale: 0.5 }, file)).value, 'base64'));
+      const raw = (await hub.call('export_section_overview', { nodeId: id, scale: 0.5 }, file)).value;
+      const buf = Buffer.isBuffer(raw) ? raw : raw instanceof Uint8Array ? Buffer.from(raw) : Buffer.from(raw, 'base64');
+      write(base, rel, buf);
     } catch (e) {
       log(`overview ${sec.name}: ${e.message}`);
       if (isDisconnected(e.message)) break;
