@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [18, 20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node test/run-tests.mjs
+
+  install-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      FIG_BRIDGE_PORT: '4567'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - shell: pwsh
+        run: '"FIG_BRIDGE_HOME=$env:RUNNER_TEMP/fb-home" >> $env:GITHUB_ENV'
+      - shell: pwsh
+        run: pwsh -File scripts/install.ps1
+      - shell: pwsh
+        run: |
+          Add-Content "$env:FIG_BRIDGE_HOME\.env" "CI_MARKER=keep"
+          powershell -ExecutionPolicy Bypass -File scripts/install.ps1
+      - shell: pwsh
+        run: |
+          $h = $env:FIG_BRIDGE_HOME
+          foreach ($f in 'server\index.mjs', 'server\cli.mjs', 'tools\measure.mjs', '.env', 'plugin\code.js') {
+            if (-not (Test-Path "$h\$f")) { throw "missing $f" }
+          }
+          if (Test-Path "$h\plugin\manifest.template.json") { throw 'unexpected manifest.template.json' }
+          $m = Get-Content "$h\plugin\manifest.json" -Raw | ConvertFrom-Json
+          if ($m.networkAccess.devAllowedDomains -notcontains 'http://localhost:4567') { throw 'port missing in manifest' }
+          $ui = Get-Content "$h\plugin\ui.html" -Raw
+          if ($ui -notmatch 'localhost:4567' -or $ui -match '__PORT__') { throw 'bad ui.html port' }
+          if ((Get-Content "$h\.env" -Raw) -notmatch 'CI_MARKER=keep') { throw '.env was overwritten' }
+          foreach ($s in 'fig-bridge', 'figma-snapshot') {
+            if (-not (Test-Path "$HOME\.claude\skills\$s\SKILL.md")) { throw "missing skill $s" }
+          }
+          node "$h\server\cli.mjs" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "cli exited $LASTEXITCODE" }
+
+  install-unix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FIG_BRIDGE_PORT: '4567'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: echo "FIG_BRIDGE_HOME=$RUNNER_TEMP/fb-home" >> "$GITHUB_ENV"
+      - run: bash scripts/install.sh
+      - run: |
+          echo "CI_MARKER=keep" >> "$FIG_BRIDGE_HOME/.env"
+          bash scripts/install.sh
+      - run: |
+          set -euo pipefail
+          h="$FIG_BRIDGE_HOME"
+          for f in server/index.mjs server/cli.mjs tools/measure.mjs .env plugin/code.js; do
+            test -f "$h/$f"
+          done
+          test ! -e "$h/plugin/manifest.template.json"
+          test "$(stat -c '%a' "$h/.env")" = "600"
+          grep -q 'CI_MARKER=keep' "$h/.env"
+          node -e '
+            const fs = require("fs");
+            const h = process.env.FIG_BRIDGE_HOME;
+            const m = JSON.parse(fs.readFileSync(h + "/plugin/manifest.json", "utf8"));
+            if (!m.networkAccess.devAllowedDomains.includes("http://localhost:4567")) process.exit(1);
+            const ui = fs.readFileSync(h + "/plugin/ui.html", "utf8");
+            if (!ui.includes("localhost:4567") || ui.includes("__PORT__")) process.exit(1);
+          '
+          test -f "$HOME/.claude/skills/fig-bridge/SKILL.md"
+          test -f "$HOME/.claude/skills/figma-snapshot/SKILL.md"
+          node "$h/server/cli.mjs" >/dev/null
