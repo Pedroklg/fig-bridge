@@ -38,7 +38,7 @@ The CLI waits up to `FIG_BRIDGE_PLUGIN_WAIT_SEC` seconds (default `120`) for the
 | --- | --- |
 | `--force` | Rebuild everything from scratch (default: only changed screens) |
 | `--file <name>` | Figma file name, if more than one is connected |
-| `--pages <a,b>` | Only pages whose name contains any of these terms (replaces the skip pattern) |
+| `--pages <a,b>` | Only pages whose name contains any of these terms (replaces the skip pattern; keeps previously snapshotted screens on other pages) |
 | `--scale <n>` | PNG scale (default `FIG_BRIDGE_SNAPSHOT_SCALE`, `2`) |
 | `--limit <n>` | Max screens to rebuild in this run (default: no limit) |
 | `--json` | Save `node.json` per screen (large; only needed for `measure`) |
@@ -48,7 +48,7 @@ The CLI waits up to `FIG_BRIDGE_PLUGIN_WAIT_SEC` seconds (default `120`) for the
 
 ## Incremental behavior
 
-Each screen gets a content hash. A run rebuilds only screens whose hash changed (or whose snapshot format is outdated), removes screens deleted in Figma, and keeps the rest. A screen that fails does not stop the others; it is listed in `INDEX.md`.
+Each screen gets a content hash. A run rebuilds only screens whose hash, scale or CSS depth changed (or when `--json` is passed for a screen missing `node.json`), removes screens deleted in Figma, and keeps the rest. When using `--pages`, screens on other pages stay untouched. A screen that fails does not stop the others and is listed in `INDEX.md`; if the plugin disconnects mid-run, the snapshot stops cleanly, saves progress, and keeps previous tokens.
 
 ## Limitations
 
@@ -56,7 +56,7 @@ Each screen gets a content hash. A run rebuilds only screens whose hash changed 
 - The MCP tool rebuilds at most `FIG_BRIDGE_SNAPSHOT_LIMIT` screens per call (default `40`). If the summary reports pending screens, call it again.
 - Only top-level `FRAME` and `GROUP` nodes (and those directly inside a `SECTION`) — plus top-level `COMPONENT` and `INSTANCE` nodes whose smaller side is at least `FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE` px (default `320`; `0` disables) — are listed as screens by default; smaller components/instances and `COMPONENT_SET` nodes on the canvas are ignored. Pass `--types` (or `types` in the MCP tool) or set `FIG_BRIDGE_SCREEN_TYPES` to include them.
 - Pages skipped by the name pattern (`FIG_BRIDGE_SKIP_PAGES`) and hidden frames are left out.
-- CSS depth is limited (default `FIG_BRIDGE_SNAPSHOT_CSS_DEPTH`, `2`).
+- CSS depth is limited (default `FIG_BRIDGE_SNAPSHOT_CSS_DEPTH`, `4`).
 - Icons are detected by a size heuristic (component at most 64×64 px with no text).
 - Only prototype actions that navigate to a node, go back, or open a URL become flows.
 - `node.json` is large and off by default.

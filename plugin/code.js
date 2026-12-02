@@ -233,7 +233,7 @@ const handlers = {
         if (!top.visible) continue;
         if (top.type === 'SECTION') {
           entry.sections.push({ id: top.id, name: top.name, w: Math.round(top.width), h: Math.round(top.height) });
-          for (const k of top.children) if (k.visible && isScreen(k)) entry.screens.push(Object.assign(brief(k), { section: top.name, hash: await screenHash(k) }));
+          for (const k of top.children) if (k.visible && isScreen(k)) entry.screens.push(Object.assign(brief(k), { section: top.name, sectionId: top.id, hash: await screenHash(k) }));
         } else if (isScreen(top)) {
           entry.screens.push(Object.assign(brief(top), { hash: await screenHash(top) }));
         }

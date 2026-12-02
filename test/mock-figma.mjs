@@ -55,7 +55,9 @@ const doc = mkNode({ id: '0:0', name: FILE, type: 'DOCUMENT', children: [
         { id: 'I10:2;1:2', name: 'Hidden', type: 'TEXT', visible: false, width: 60, height: 16, characters: 'Show completed', fontName: { family: 'Inter', style: 'Regular' }, fontSize: 12, fills: solid(0, 0, 0) },
       ] },
     ] },
-    { id: '20:1', name: 'Onboarding', type: 'SECTION', width: 5000, height: 1500, children: [{ id: '20:2', name: 'Task list', type: 'FRAME', width: 1400, height: 800, children: [] }] },
+    { id: '20:1', name: 'Onboarding', type: 'SECTION', width: 5000, height: 1500, children: [{ id: '20:2', name: 'Task list', type: 'FRAME', width: 1400, height: 800, children: [
+      { id: '20:3', name: 'Notes', type: 'TEXT', width: 600, height: 48, characters: 'Long paragraph for snapshot fidelity check: this copy must exceed eighty characters so tree.txt and css.txt keep the full sentence intact without clipping at seventy-nine characters ENDMARKER.', fontName: { family: 'JetBrains-Mono', style: 'Regular' }, fontSize: 14, lineHeight: { unit: 'AUTO' }, fills: solid(0.1, 0.1, 0.1) },
+    ] }] },
     { id: '30:1', name: 'Hidden', type: 'FRAME', visible: false, width: 100, height: 100, children: [] },
     { id: '50:1', name: 'Button / primary', type: 'COMPONENT', width: 120, height: 40 },
     { id: '50:2', name: 'Badge', type: 'INSTANCE', width: 60, height: 20 },

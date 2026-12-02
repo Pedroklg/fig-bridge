@@ -22,10 +22,20 @@ All notable changes to this project are documented here. The format follows [Kee
 - Missing, empty, or whitespace-only values in `.env` or environment variables now fall back to defaults without numeric parse warnings (use `^$` for `FIG_BRIDGE_SKIP_PAGES` to skip no pages).
 - Reorganized `.env.example` into grouped sections with every configuration variable commented out with its default value (except `FIGMA_TOKEN=`).
 - Clarified the disconnected-plugin message returned by `status` and `pickClient` to instruct opening the file in Figma Desktop and keeping the plugin window open.
+- Increased the default `FIG_BRIDGE_SNAPSHOT_CSS_DEPTH` from `2` to `4` (`server/config.mjs`, `.env.example`, `docs/snapshot.md`).
+- Increased the text content limit in `treeText` and `cssText` (`server/format.mjs`) from 80 to 2000 characters while keeping the 80-character clip for node names.
 
 ### Fixed
 
 - The server drops a plugin client when its connection closes, and the plugin reports when it started, so a plugin restarted in the same file no longer receives commands meant for the old instance.
+- `snapshot` with `--pages` (or MCP `pages`) now carries previously snapshotted screens and sections from unfiltered pages untouched into `manifest.json` and `INDEX.md` instead of deleting them, while still removing screens on regex-skipped, excluded, or deleted pages.
+- `snapshot` seeds `manifest.json` from previous entries before the build loop and writes it atomically (temp file + rename) at most every 10 rebuilt screens or 5 s, plus at the end and in `finally`, so interrupted or `--limit`-capped runs keep unvisited screens.
+- `snapshot` now stores `scale`, `cssDepth`, and `json` per screen in `manifest.json` and rebuilds when `--scale`, CSS depth, or `--json` (missing `node.json`) changes.
+- When the plugin disconnects mid-run (`no Figma file connected` or `plugin ... closed`), `snapshot` stops the screen loop, saves `manifest.json`, reports the abort once in the summary and `INDEX.md`, and keeps previous `tokens.json`/`tokens.md` if `get_tokens` or `resolve_tokens` fails.
+- `snapshot` stores `dir` in `manifest.json` and `INDEX.md` with POSIX `/` separators and normalizes backslash paths on read so snapshots shared between Windows and WSL do not trigger full rebuilds.
+- `snapshot` tracks and keys section folders and `changedSections` by section id instead of name (disambiguating duplicate section slugs on the same page with the id slug, refreshing section `_overview.png` when a screen is removed, and escaping `|` and newlines in `INDEX.md` table cells).
+- Hardened path handling: `snapshot` checks that old screen directories resolve inside `<base>/screens/` before `rmSync`, `safeName` maps dot-only names to `_`, `save()` rejects paths outside `config.out`, and `rest_get_nodes` hashes filenames longer than 100 characters.
+- `snapshot` now collects observed colors, fonts (including `Auto` line-height and hyphenated family names), radii, and gaps from structured `tree` data per screen (preserving counts on unchanged screens) instead of regex-parsing `tree.txt`, and counts component and flow screen usage by screen id rather than name.
 
 ## [0.5.0] - 2026-12-01
 

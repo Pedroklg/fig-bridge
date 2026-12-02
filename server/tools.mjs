@@ -26,6 +26,14 @@ function nodeIdFrom(a) {
   return /^\d+-\d+$/.test(raw) ? raw.replace('-', ':') : raw;
 }
 
+export function restNodesFile(ids) {
+  const stem = safeName(ids.join('_'));
+  const capped = stem.length > 100
+    ? `${stem.slice(0, 60)}-${crypto.createHash('sha1').update(stem).digest('hex').slice(0, 12)}`
+    : stem;
+  return `rest/${capped}-nodes.json`;
+}
+
 const P = {
   file: { type: 'string', description: 'Figma file name, only needed if more than one file is connected' },
   nodeId: { type: 'string', description: 'Node ID ("12:34"); also accepts "12-34"' },
@@ -193,7 +201,7 @@ export function buildTools(hub) {
           const ids = a.nodeIds?.length ? a.nodeIds.map(id => nodeIdFrom({ nodeId: id })) : [nodeIdFrom(a)];
           const depth = a.depth ?? 3;
           const { data, cached } = await restNodes(keyOf(a), ids, depth + 1);
-          const file = save(`rest/${safeName(ids.join('_'))}-nodes.json`, JSON.stringify(data));
+          const file = save(restNodesFile(ids), JSON.stringify(data));
           const body = ids.map(id => data.nodes?.[id]?.document ? treeText(restToTree(data.nodes[id].document, depth)) : `${id}: not found`).join('\n');
           return text(limit(`file: ${file}${cached ? ' (cached)' : ''}\n${body}`));
         },

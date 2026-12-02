@@ -58,7 +58,7 @@ export const config = {
   screenTypes: parseScreenTypes(get('FIG_BRIDGE_SCREEN_TYPES', 'FRAME,GROUP')),
   componentScreenMinSize: num('FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE', 320),
   snapshotScale: num('FIG_BRIDGE_SNAPSHOT_SCALE', 2),
-  snapshotCssDepth: num('FIG_BRIDGE_SNAPSHOT_CSS_DEPTH', 2),
+  snapshotCssDepth: num('FIG_BRIDGE_SNAPSHOT_CSS_DEPTH', 4),
   snapshotLimit: num('FIG_BRIDGE_SNAPSHOT_LIMIT', 40),
   pluginWaitSec: num('FIG_BRIDGE_PLUGIN_WAIT_SEC', 120),
   figmaApp: String(get('FIG_BRIDGE_FIGMA_APP', 'figma-linux-next')).trim(),

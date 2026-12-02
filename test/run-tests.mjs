@@ -142,6 +142,9 @@ ok(head.readUInt32BE(16) === 1200, `preview scaled down to 1200 px (file ${a.txt
 r = await a.tool('export_batch', { nodeIds: ['10:1', '9:9'], folder: 'refs' });
 ok(a.txt(r).includes('refs') && a.txt(r).includes('9:9: error'), 'export_batch with isolated error');
 
+r = await a.tool('export_batch', { nodeIds: ['10:1'], folder: '..' });
+ok(fs.existsSync(path.join(env.FIG_BRIDGE_OUT, '_', '10_1@2x.png')) && !fs.existsSync(path.join(tmp, '10_1@2x.png')), 'export_batch folder ".." stays inside output dir');
+
 r = await a.tool('export_svg', { url: 'https://www.figma.com/design/TESTKEY0/x?node-id=10-1' });
 ok(a.txt(r).includes('<svg id="10:1"/>'), 'export_svg via url');
 
@@ -169,6 +172,17 @@ ok(flowsMd.includes('[Task dialog] "Cancel" (click) → [Task list]'), 'flows.md
 ok(flowsMd.includes('## Component states') && /"Dialog footer" \(hover\) ×2 · 1 screen/.test(flowsMd) && !flowsMd.split('## Component states')[0].includes('hover'), 'flows.md separates navigation from states and groups repeats');
 const tokMd = fs.readFileSync(path.join(snapDir, 'tokens.md'), 'utf8');
 ok(tokMd.includes('style paint **Brand/Primary**') && tokMd.includes('library') && tokMd.includes('var color **Border/default** (Colors): Light → Neutral/500') && /Colors: #FFFFFF bg ×1/.test(tokMd), 'tokens.md with used (library) and observed');
+ok(tokMd.includes('JetBrains-Mono Regular 14 ×1') && tokMd.includes('Inter Semi Bold 12 lh130% ×1'), 'tokens.md counts fonts with auto line-height and hyphenated family');
+const taskTree = fs.readFileSync(path.join(snapDir, 'screens/app/onboarding/task-list-20-2/tree.txt'), 'utf8');
+const taskCss = fs.readFileSync(path.join(snapDir, 'screens/app/onboarding/task-list-20-2/css.txt'), 'utf8');
+ok(taskTree.includes('ENDMARKER.') && taskCss.includes('ENDMARKER.'), 'long text is not clipped at 80 chars in tree.txt and css.txt');
+const manifest1 = JSON.parse(fs.readFileSync(path.join(snapDir, 'manifest.json'), 'utf8'));
+ok(
+  !index.includes('\\')
+  && Object.values(manifest1.screens).every(s => !s.dir.includes('\\') && s.scale === 2 && s.cssDepth === 4 && s.observed)
+  && Object.values(manifest1.sections).every(s => !s.dir.includes('\\')),
+  'manifest and INDEX.md use POSIX / paths and store scale, cssDepth and observed',
+);
 ok(fs.readFileSync(path.join(snapDir, 'components.md'), 'utf8').includes('**Button**'), 'components.md grouped');
 ok(fs.readFileSync(path.join(proj, '.gitignore'), 'utf8').includes('.figma/'), '.gitignore updated');
 console.log('---- INDEX.md ----\n' + index + '------------------');
@@ -181,6 +195,29 @@ ok(a.txt(r).includes('1 updated') && a.txt(r).includes('1 unchanged'), 'snapshot
 ok(fs.readFileSync(path.join(snapDir, dialogDir, 'tree.txt'), 'utf8').includes('Cancel now'), 'tree.txt updated');
 ok(!exists(`${dialogDir}/node.json`) && exists('screens/app/onboarding/task-list-20-2/node.json'), 'without json: removes node.json of updated screen and keeps others');
 ok(!exists('icons') && /close\*\* \(icon; id C:2\)/.test(fs.readFileSync(path.join(snapDir, 'components.md'), 'utf8')), 'without icons: removes icons/ and lists icon id');
+
+const mBackslash = JSON.parse(fs.readFileSync(path.join(snapDir, 'manifest.json'), 'utf8'));
+for (const s of Object.values(mBackslash.screens)) s.dir = s.dir.replace(/\//g, '\\');
+for (const s of Object.values(mBackslash.sections)) s.dir = s.dir.replace(/\//g, '\\');
+fs.writeFileSync(path.join(snapDir, 'manifest.json'), JSON.stringify(mBackslash, null, 1));
+r = await a.tool('snapshot');
+const mNormalized = JSON.parse(fs.readFileSync(path.join(snapDir, 'manifest.json'), 'utf8'));
+ok(a.txt(r).includes('2 unchanged') && Object.values(mNormalized.screens).every(s => !s.dir.includes('\\')), 'old backslash manifest accepted without rebuild and normalized to /');
+
+r = await a.tool('snapshot', { pages: ['Cover'] });
+const indexPages = fs.readFileSync(path.join(snapDir, 'INDEX.md'), 'utf8');
+ok(
+  a.txt(r).includes('3 screens: 1 new, 0 updated, 2 unchanged, 0 removed')
+  && exists('screens/app/task-dialog-10-1/screen.png')
+  && exists('screens/app/onboarding/task-list-20-2/screen.png')
+  && exists('screens/cover/cover-40-1/screen.png')
+  && indexPages.includes('## Page "App"')
+  && indexPages.includes('Cover'),
+  'pages filter keeps other pages untouched in manifest and INDEX.md',
+);
+
+r = await a.tool('snapshot');
+ok(a.txt(r).includes('2 screens: 0 new, 0 updated, 2 unchanged, 1 removed') && !exists('screens/cover/cover-40-1'), 'default snapshot still removes screens on regex-skipped page');
 
 const b = mcp('B');
 await b.req('initialize', {});
@@ -258,6 +295,22 @@ ok(
   'server with empty FIG_BRIDGE_SECRET reports error in status'
 );
 noSecretMcp.p.kill();
+
+const cliScaleLimit = await runNode('server/cli.mjs', ['snapshot', '--scale', '1', '--limit', '1']);
+const mAfterLimit = JSON.parse(fs.readFileSync(path.join(snapDir, 'manifest.json'), 'utf8'));
+const limitScales = Object.values(mAfterLimit.screens).map(s => s.scale).sort();
+ok(
+  cliScaleLimit.code === 0
+  && cliScaleLimit.out.includes('1 updated')
+  && cliScaleLimit.out.includes('1 pending')
+  && Object.keys(mAfterLimit.screens).length === 2
+  && JSON.stringify(limitScales) === '[1,2]',
+  'scale change with limit: 1 rebuilds 1 screen and keeps unvisited screen in manifest',
+);
+const cliScaleFinish = await runNode('server/cli.mjs', ['snapshot', '--scale', '1']);
+ok(cliScaleFinish.code === 0 && cliScaleFinish.out.includes('1 updated') && cliScaleFinish.out.includes('1 unchanged'), 'subsequent --scale 1 updates remaining screen');
+const cliScaleSkip = await runNode('server/cli.mjs', ['snapshot', '--scale', '1']);
+ok(cliScaleSkip.code === 0 && cliScaleSkip.out.includes('2 unchanged'), 'repeated --scale 1 skips unchanged screens');
 
 const cli = await runNode('server/cli.mjs', ['snapshot', '--force']);
 ok(cli.code === 0 && cli.out.includes('2 screens: 2 new'), `CLI as follower: ${cli.out.split('\n')[1] || cli.out}`);
@@ -345,6 +398,7 @@ ok(
   rpcFallback.status === 200
   && rpcFallbackJson.ok
   && appPage?.screens?.length === 3
+  && appPage.screens.find(s => s.id === '20:2')?.sectionId === '20:1'
   && appPage.screens.some(s => s.id === '50:3')
   && !appPage.screens.some(s => s.id === '50:1' || s.id === '50:2' || s.id === '50:4'),
   'plugin snapshot_list falls back to FRAME, GROUP, and large COMPONENT/INSTANCE (>= 320 px) when args omitted',
@@ -518,6 +572,210 @@ const cliLeader = await new Promise(resolve => {
 });
 plugin3.kill();
 ok(!cliLeader.timedOut && cliLeader.code === 0 && cliLeader.out.includes('2 screens: 2 new'), `CLI as leader: ${cliLeader.timedOut ? 'timed out' : cliLeader.out.split('\n')[1] || cliLeader.out}`);
+
+const unitCheck = await new Promise(res => {
+  const unitScript = `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import assert from 'node:assert/strict';
+    import { config } from ${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)};
+    import { safeName, save } from ${JSON.stringify(new URL('../server/files.mjs', import.meta.url).href)};
+    import { treeText, cssText } from ${JSON.stringify(new URL('../server/format.mjs', import.meta.url).href)};
+    import { NO_FILE_MSG } from ${JSON.stringify(new URL('../server/hub.mjs', import.meta.url).href)};
+    import { restNodesFile } from ${JSON.stringify(new URL('../server/tools.mjs', import.meta.url).href)};
+    import { snapshot, snapshotSummary } from ${JSON.stringify(new URL('../server/snapshot.mjs', import.meta.url).href)};
+
+    assert.equal(config.snapshotCssDepth, 4);
+    assert.equal(safeName('..'), '_');
+    assert.equal(safeName('.'), '_');
+    assert.equal(safeName('...'), '_');
+    assert.throws(() => save('../escape.png', 'x'), /outside output directory/);
+    const longNodesPath = restNodesFile(Array.from({ length: 40 }, (_, i) => i + ':1'));
+    assert.ok(longNodesPath.startsWith('rest/') && longNodesPath.endsWith('-nodes.json') && path.posix.basename(longNodesPath).length <= 100);
+
+    const longName = 'N'.repeat(120);
+    const longText = 'T'.repeat(250);
+    const overText = 'X'.repeat(2100);
+    const tShort = treeText({ id: '1:1', type: 'TEXT', name: longName, text: longText });
+    assert.ok(!tShort.includes(longName) && tShort.includes('N'.repeat(79) + '…') && tShort.includes(longText));
+    const cShort = cssText([{ id: '1:1', type: 'TEXT', name: longName, text: longText, depth: 0, css: { color: '#000' } }]);
+    assert.ok(!cShort.includes(longName) && cShort.includes('N'.repeat(79) + '…') && cShort.includes(longText));
+    assert.ok(treeText({ id: '1:2', type: 'TEXT', name: 'A', text: overText }).includes('X'.repeat(1999) + '…'));
+
+    const work = path.join(${JSON.stringify(tmp)}, 'unit-snap');
+    fs.mkdirSync(work, { recursive: true });
+    const png1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64').toString('base64');
+    const png2 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAQAAABFaP0RAAAADklEQVR42mNkYGJgYAAKAAQEAQAAAw==', 'base64').toString('base64');
+
+    let hashMode = 'v1';
+    let removedThird = false;
+    let disconnectOnSecond = false;
+    let failTokens = false;
+    const overviewCalls = [];
+    const screenCalls = [];
+    const stubHub = {
+      async call(cmd, args) {
+        if (cmd === 'info') return { value: { file: 'UnitApp' }, client: { fileKey: 'K1' } };
+        if (cmd === 'snapshot_list') {
+          const screens = [
+            { id: 's1', name: 'Same | Name\\nOne', type: 'FRAME', w: 100, h: 100, section: 'Onboarding', sectionId: 'sec1', hash: 'h1-' + hashMode },
+            { id: 's2', name: 'Same | Name\\nOne', type: 'FRAME', w: 100, h: 100, section: 'Onboarding', sectionId: 'sec2', hash: 'h2-' + hashMode },
+          ];
+          if (!removedThird) screens.push({ id: 's3', name: 'Extra', type: 'FRAME', w: 100, h: 100, section: 'Onboarding', sectionId: 'sec2', hash: 'h3-' + hashMode });
+          return { value: [{ id: 'p1', name: 'App', sections: [{ id: 'sec1', name: 'Onboarding', w: 200, h: 200 }, { id: 'sec2', name: 'Onboarding', w: 200, h: 200 }], screens }] };
+        }
+        if (cmd === 'snapshot_screen') {
+          screenCalls.push(args.nodeId);
+          if (disconnectOnSecond && screenCalls.length === 2) throw new Error('the fig-bridge plugin in "UnitApp" closed');
+          return {
+            value: {
+              w: 1, h: 1, png: png1, hash: (args.nodeId === 's1' ? 'h1-' : args.nodeId === 's2' ? 'h2-' : 'h3-') + hashMode,
+              tree: { id: args.nodeId, name: 'Root', type: 'FRAME', children: [{ id: args.nodeId + 't', name: 'T', type: 'TEXT', text: 'Hi', font: 'Inter Regular 14', color: '#112233' }] },
+              css: [], styles: ['st1'], vars: [],
+              flows: [{ fromId: 'f1', from: 'Btn', trigger: 'ON_HOVER', destId: null, navigation: 'CHANGE_TO' }],
+              instances: [{ id: 'c1', name: 'Primary', set: 'Btn', w: 40, h: 20, count: 1, icon: false }],
+              json: args.json ? { document: { id: args.nodeId } } : undefined,
+            },
+          };
+        }
+        if (cmd === 'export_section_overview') {
+          overviewCalls.push(args.nodeId);
+          return { value: args.nodeId === 'sec1' ? png1 : png2 };
+        }
+        if (cmd === 'get_tokens') {
+          if (failTokens) throw new Error('tokens failed');
+          return { value: { collections: [{ name: 'Brand', modes: ['Light'], vars: [{ name: 'bg', type: 'color', values: { Light: '#FFFFFF' } }] }], styles: { color: [], text: [], effect: [] } } };
+        }
+        if (cmd === 'resolve_tokens') {
+          if (failTokens) throw new Error('resolve failed');
+          return { value: { styles: [{ id: 'st1', name: 'Accent', type: 'paint', value: '#112233', remote: false }], vars: [] } };
+        }
+        throw new Error('unexpected cmd ' + cmd);
+      },
+    };
+
+    const r1 = await snapshot(stubHub, { root: work });
+    assert.equal(r1.created, 3);
+    const baseDir = path.join(work, '.figma', 'unitapp');
+    const m1 = JSON.parse(fs.readFileSync(path.join(baseDir, 'manifest.json'), 'utf8'));
+    assert.notEqual(m1.sections.sec1.dir, m1.sections.sec2.dir);
+    assert.ok(m1.sections.sec1.dir.includes('onboarding-sec1') && m1.sections.sec2.dir.includes('onboarding-sec2'));
+    assert.ok(fs.existsSync(path.join(baseDir, m1.sections.sec1.dir, '_overview.png')));
+    assert.ok(fs.existsSync(path.join(baseDir, m1.sections.sec2.dir, '_overview.png')));
+    const idx1 = fs.readFileSync(path.join(baseDir, 'INDEX.md'), 'utf8');
+    assert.ok(idx1.includes('Same \\\\| Name One') && idx1.includes('onboarding-sec1/_overview.png') && idx1.includes('onboarding-sec2/_overview.png'));
+    assert.notEqual(
+      Buffer.compare(
+        fs.readFileSync(path.join(baseDir, m1.sections.sec1.dir, '_overview.png')),
+        fs.readFileSync(path.join(baseDir, m1.sections.sec2.dir, '_overview.png')),
+      ),
+      0,
+    );
+    assert.ok(fs.readFileSync(path.join(baseDir, 'components.md'), 'utf8').includes('3 screen(s)'));
+    assert.ok(fs.readFileSync(path.join(baseDir, 'flows.md'), 'utf8').includes('3 screen(s)'));
+
+    overviewCalls.length = 0;
+    removedThird = true;
+    const outsideKeep = path.join(work, 'outside-keep');
+    fs.mkdirSync(outsideKeep, { recursive: true });
+    fs.writeFileSync(path.join(outsideKeep, 'keep.txt'), 'safe');
+    m1.screens.s3.dir = '../../outside-keep';
+    fs.writeFileSync(path.join(baseDir, 'manifest.json'), JSON.stringify(m1, null, 1));
+    const r2 = await snapshot(stubHub, { root: work });
+    assert.equal(r2.removed, 1);
+    assert.deepEqual(overviewCalls, ['sec2']);
+    assert.ok(fs.existsSync(path.join(outsideKeep, 'keep.txt')));
+
+    const savedTokJson = fs.readFileSync(path.join(baseDir, 'tokens.json'), 'utf8');
+    const savedTokMd = fs.readFileSync(path.join(baseDir, 'tokens.md'), 'utf8');
+    failTokens = true;
+    hashMode = 'v2';
+    const r2b = await snapshot(stubHub, { root: work });
+    assert.equal(r2b.updated, 2);
+    assert.equal(fs.readFileSync(path.join(baseDir, 'tokens.json'), 'utf8'), savedTokJson);
+    assert.equal(fs.readFileSync(path.join(baseDir, 'tokens.md'), 'utf8'), savedTokMd);
+    failTokens = false;
+
+    screenCalls.length = 0;
+    hashMode = 'v3';
+    disconnectOnSecond = true;
+    const r3 = await snapshot(stubHub, { root: work });
+    assert.deepEqual(screenCalls, ['s1', 's2']);
+    assert.equal(r3.updated, 1);
+    assert.equal(r3.pending, 1);
+    assert.ok(r3.aborted && r3.aborted.includes('closed'));
+    const sum3 = snapshotSummary(r3);
+    assert.equal(sum3.match(/closed/g)?.length, 1);
+    const idx3 = fs.readFileSync(path.join(baseDir, 'INDEX.md'), 'utf8');
+    assert.equal(idx3.match(/closed/g)?.length, 1);
+    const m3 = JSON.parse(fs.readFileSync(path.join(baseDir, 'manifest.json'), 'utf8'));
+    assert.ok(m3.screens.s1 && m3.screens.s2);
+    assert.equal(fs.readFileSync(path.join(baseDir, 'tokens.json'), 'utf8'), savedTokJson);
+    assert.equal(fs.readFileSync(path.join(baseDir, 'tokens.md'), 'utf8'), savedTokMd);
+
+    disconnectOnSecond = false;
+    const stubNoFile = {
+      async call(cmd, args) {
+        if (cmd === 'snapshot_screen' && args.nodeId === 's2') throw new Error(NO_FILE_MSG);
+        return stubHub.call(cmd, args);
+      },
+    };
+    hashMode = 'v4';
+    const r4 = await snapshot(stubNoFile, { root: work });
+    assert.equal(r4.pending, 1);
+    assert.equal(snapshotSummary(r4).match(/no Figma file connected/g)?.length, 1);
+    assert.equal(fs.readFileSync(path.join(baseDir, 'INDEX.md'), 'utf8').match(/no Figma file connected/g)?.length, 1);
+
+    const r5 = await snapshot(stubHub, { root: work, cssDepth: 2, json: true });
+    assert.equal(r5.updated, 2);
+    const m5 = JSON.parse(fs.readFileSync(path.join(baseDir, 'manifest.json'), 'utf8'));
+    assert.equal(m5.screens.s1.cssDepth, 2);
+    assert.ok(fs.existsSync(path.join(baseDir, m5.screens.s1.dir, 'node.json')));
+
+    const stubDeletedPage = {
+      async call(cmd, args) {
+        if (cmd === 'snapshot_list') {
+          return {
+            value: [
+              { id: 'p1', name: 'App', skipped: 'not in filter', sections: [], screens: [] },
+              { id: 'p2', name: 'Extra', sections: [], screens: [{ id: 's9', name: 'P2Screen', type: 'FRAME', w: 100, h: 100, hash: 'h9' }] },
+            ],
+          };
+        }
+        return stubHub.call(cmd, args);
+      },
+    };
+    const r6 = await snapshot(stubDeletedPage, { root: work, pages: ['Extra'], cssDepth: 2 });
+    assert.equal(r6.created, 1);
+    assert.equal(r6.unchanged, 2);
+    assert.equal(r6.removed, 0);
+    const r7 = await snapshot(stubHub, { root: work, pages: ['App'], cssDepth: 2 });
+    assert.equal(r7.removed, 1);
+    assert.equal(r7.unchanged, 2);
+    assert.ok(!fs.existsSync(path.join(baseDir, 'screens/extra/p2screen-s9')));
+
+    const stubBoom = {
+      async call(cmd, args) {
+        if (cmd === 'snapshot_screen' && args.nodeId === 's2') throw new Error('unexpected boom');
+        return stubHub.call(cmd, args);
+      },
+    };
+    hashMode = 'v5';
+    const r8 = await snapshot(stubBoom, { root: work, cssDepth: 2 });
+    assert.equal(r8.errors, 1);
+    const m8 = JSON.parse(fs.readFileSync(path.join(baseDir, 'manifest.json'), 'utf8'));
+    assert.ok(m8.screens.s1 && m8.screens.s2);
+    assert.equal(fs.readdirSync(baseDir).filter(f => f.endsWith('.tmp')).length, 0);
+    console.log('UNIT_OK');
+  `;
+  const c = spawn('node', ['--input-type=module', '-e', unitScript], { env, cwd: proj });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+const unitOk = unitCheck.code === 0 && unitCheck.out.includes('UNIT_OK');
+ok(unitOk, `snapshot unit & edge-case checks (cssDepth 4, path safety, dup sections, escaping, abort)${unitOk ? '' : `: ${unitCheck.err || unitCheck.out}`}`);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures ? `\n${failures} failure(s)` : '\nall tests passed');
