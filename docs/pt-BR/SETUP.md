@@ -4,7 +4,7 @@
 
 **Uso pretendido.** O fig-bridge serve para extrair designs de arquivos que você tem permissão de acessar e usar, no seu próprio trabalho de desenvolvimento. Ele respeita as permissões do Figma: só lê o que a sua conta já enxerga. Em arquivos só de leitura, o plugin roda apenas pelo Dev Mode, que exige assento Dev ou Full. Ele nunca edita arquivos. Você é responsável por seguir os termos do Figma e as regras da organização dona do arquivo.
 
-**Privacidade.** Tudo roda localmente e o servidor só escuta em `127.0.0.1`. Nada é enviado a terceiros; as únicas chamadas externas são as tools REST opcionais para `api.figma.com`, com o seu token. Snapshots e exports ficam na sua máquina. Não faça commit de `.figma/` nem de `figma-exports/`: podem conter designs confidenciais.
+**Privacidade e segurança.** Tudo roda localmente e o servidor aceita apenas endereços de loopback (`127.0.0.1`, `localhost` ou `::1`; qualquer outro valor em `FIG_BRIDGE_HOST` cai para `127.0.0.1`). Todas as rotas HTTP locais (exceto `/health` e `OPTIONS`) exigem um segredo compartilhado gerado por instalação (`FIG_BRIDGE_SECRET`, no cabeçalho `X-Fig-Bridge-Secret`, salvo em `~/.fig-bridge/.env` e embutido no plugin; não compartilhe). O servidor também valida `Host` (somente loopback na porta configurada, contra DNS rebinding) e `Origin` (apenas ausente ou `null`, a origem do iframe do plugin; qualquer outra recebe 403), além de limitar o tamanho dos corpos de requisição (1 MB em `/event` e `/rpc`; 512 MB em `/result`). Nada é enviado a terceiros; as únicas chamadas externas são as tools REST opcionais para `api.figma.com`, com o seu token. Snapshots e exports ficam na sua máquina. Não faça commit de `.figma/` nem de `figma-exports/`: podem conter designs confidenciais.
 
 Documentação completa (em inglês): [README.md](../../README.md).
 
@@ -27,7 +27,7 @@ Primeiro, clone o repositório:
 git clone https://github.com/Pedroklg/fig-bridge.git
 ```
 
-O instalador copia o projeto para `~/.fig-bridge`, cria `~/.fig-bridge/.env` a partir de `.env.example`, gera o plugin com a porta configurada, instala as duas skills em `~/.claude/skills/` e registra o MCP com `claude mcp add fig-bridge -s user`.
+O instalador copia o projeto para `~/.fig-bridge`, cria `~/.fig-bridge/.env` a partir de `.env.example`, gera um segredo compartilhado (`FIG_BRIDGE_SECRET`), gera o plugin com a porta e o segredo configurados, instala as duas skills em `~/.claude/skills/` e registra o MCP com `claude mcp add fig-bridge -s user`.
 
 ---
 
@@ -121,6 +121,7 @@ Para ter uma cópia local do arquivo numa pasta e consultar sem chamar o Figma d
 | `--force` | Refaz tudo |
 | `--pages "Protótipo,Fluxo"` | Só as páginas cujo nome contém um dos termos (substitui o padrão de páginas ignoradas) |
 | `--skip <regex>` | Troca o padrão de páginas ignoradas |
+| `--types <A,B>` | Tipos de nó tratados como tela (padrão `FIG_BRIDGE_SCREEN_TYPES`, `FRAME,GROUP`) |
 | `--scale 1` | PNGs menores (padrão 2x) |
 | `--limit <n>` | Máximo de telas refeitas nesta execução (padrão: sem limite no CLI) |
 | `--json` | Salva também o `node.json` de cada tela (grande; só para o measure) |
@@ -131,24 +132,27 @@ A tool `snapshot` do MCP refaz no máximo `FIG_BRIDGE_SNAPSHOT_LIMIT` telas por 
 
 Por padrão ficam de fora os frames ocultos e as páginas cujo nome casa com o padrão `FIG_BRIDGE_SKIP_PAGES` (capa, cover, thumbnail, descartado, archive, deprecated, lixeira, rascunho, draft, wireframe, bench, referência, inspiração, moodboard). Uma tela que falhar não interrompe as outras: ela aparece na lista de erros do `INDEX.md`.
 
-Limitações: o plugin precisa estar aberto nesse arquivo (o Figma roda um plugin por vez); componentes e instâncias soltos no canvas aparecem como telas; a profundidade do CSS é limitada; ícones são detectados por tamanho; só ações de protótipo que navegam para um nó, voltam ou abrem uma URL viram fluxos.
+Limitações: o plugin precisa estar aberto nesse arquivo (o Figma roda um plugin por vez); por padrão entram como telas apenas `FRAME` e `GROUP` no topo da página ou dentro de `SECTION`, além de `COMPONENT` e `INSTANCE` no topo ou dentro de `SECTION` cujo menor lado tenha ≥ `FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE` px (padrão 320; `0` desativa) — componentes/instâncias menores e `COMPONENT_SET` ficam de fora (use `--types`, `types` na tool MCP ou `FIG_BRIDGE_SCREEN_TYPES` para incluí-los); a profundidade do CSS é limitada; ícones são detectados por tamanho; só ações de protótipo que navegam para um nó, voltam ou abrem uma URL viram fluxos.
 
 ## Configuração
 
-O arquivo é `~/.fig-bridge/.env` (Windows: `C:\Users\<usuário>\.fig-bridge\.env`), criado a partir de [.env.example](../../.env.example). Variáveis de ambiente têm prioridade sobre o arquivo.
+O arquivo é `~/.fig-bridge/.env` (Windows: `C:\Users\<usuário>\.fig-bridge\.env`), criado a partir de [.env.example](../../.env.example). Variáveis de ambiente têm prioridade sobre o arquivo; valores ausentes ou vazios usam o padrão.
 
 | Variável | Padrão | Para quê |
 | --- | --- | --- |
 | `FIGMA_TOKEN` | vazio | Token opcional que liga as tools REST |
 | `FIG_BRIDGE_OUT` | `./figma-exports` na pasta atual | Pasta de saída dos arquivos exportados |
+| `FIG_BRIDGE_SECRET` | gerado pelo instalador | Segredo compartilhado obrigatório nas requisições HTTP locais (gerado pelo instalador; não compartilhe) |
 | `FIG_BRIDGE_PORT` | `3790` | Porta local. Mudar exige rodar o instalador de novo e reimportar o plugin no Figma |
-| `FIG_BRIDGE_HOST` | `127.0.0.1` | Endereço em que o servidor local escuta. Mantenha em loopback: o servidor não tem autenticação |
+| `FIG_BRIDGE_HOST` | `127.0.0.1` | Endereço de loopback em que o servidor local escuta (`127.0.0.1`, `localhost` ou `::1` apenas; outros valores caem para `127.0.0.1`) |
 | `FIG_BRIDGE_PREVIEW_MAX` | `1200` | Maior lado, em px, das prévias de imagem enviadas ao agente (o arquivo salvo mantém a escala pedida) |
 | `FIG_BRIDGE_MAX_TEXT` | `20000` | Máximo de caracteres de texto por chamada (a saída completa vai para arquivo) |
 | `FIG_BRIDGE_DEDUPE` | `1` | Responde com um aviso curto quando uma chamada idêntica não mudou (`1` liga, `0` desliga) |
 | `FIG_BRIDGE_REST_CACHE_HOURS` | `24` | Horas de cache das respostas da REST |
 | `FIG_BRIDGE_TIMEOUT_MS` | `120000` | Tempo máximo, em ms, esperando o plugin |
-| `FIG_BRIDGE_SKIP_PAGES` | veja `.env.example` | Regex (sem distinção de maiúsculas) dos nomes de páginas ignoradas pelo snapshot |
+| `FIG_BRIDGE_SKIP_PAGES` | veja `.env.example` | Regex (sem distinção de maiúsculas) dos nomes de páginas ignoradas pelo snapshot (use `^$` para não ignorar nenhuma) |
+| `FIG_BRIDGE_SCREEN_TYPES` | `FRAME,GROUP` | Tipos de nó (separados por vírgula) sempre tratados como tela pelo snapshot (ex.: `FRAME,GROUP,COMPONENT,COMPONENT_SET,INSTANCE`) |
+| `FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE` | `320` | Tamanho mínimo em px do menor lado para que um `COMPONENT` ou `INSTANCE` no topo também conte como tela (`0` desativa) |
 | `FIG_BRIDGE_SNAPSHOT_SCALE` | `2` | Escala padrão dos PNGs do snapshot |
 | `FIG_BRIDGE_SNAPSHOT_CSS_DEPTH` | `2` | Profundidade padrão do CSS no snapshot |
 | `FIG_BRIDGE_SNAPSHOT_LIMIT` | `40` | Máximo de telas refeitas por chamada MCP do snapshot (o CLI não tem limite, a menos que use `--limit`) |
@@ -181,7 +185,8 @@ Para editar à mão, abra o `.env`. Nunca coloque esse arquivo dentro de um repo
 | Sintoma | O que fazer |
 | --- | --- |
 | Plugin em "Waiting for the server" | Abra o `claude` (ele sobe o servidor) e confira `claude mcp list`. No WSL, veja o passo 4 do cenário B. |
-| `status`: "none: open the fig-bridge plugin in Figma Desktop" | Rode o plugin no arquivo certo. Ele precisa ficar aberto. |
+| `status`: "no Figma file connected…" | Abra o arquivo no Figma Desktop, rode **Plugins → Development → fig-bridge** e mantenha a janela aberta. |
+| Erro `401` (unauthorized) ou `FIG_BRIDGE_SECRET is not set` | Rode o instalador de novo, reinicie o Claude Code e feche e abra o plugin novamente no Figma. |
 | Erro dizendo que há N arquivos conectados | Passe `file` com o nome do arquivo, ou feche o plugin nos outros. |
 | "port … is used by another program" | Outro programa usa a porta. Libere-a, ou mude `FIG_BRIDGE_PORT` no `.env`, rode o instalador de novo e reimporte o plugin. |
 | Plugin não pega código novo | Feche e abra o plugin. Se continuar, reimporte o manifest. |

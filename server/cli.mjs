@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { config } from './config.mjs';
+import { config, parseScreenTypes } from './config.mjs';
 import { Hub } from './hub.mjs';
 import { snapshot, snapshotSummary } from './snapshot.mjs';
 
@@ -19,6 +19,7 @@ if (cmd !== 'snapshot') {
   --json             save node.json per screen (large; only for measure)
   --icons            export used icons to icons/*.svg
   --skip <regex>     regex for skipped pages (default: cover, discarded, wireframes, benchmark, references, archive…)
+  --types <a,b>      node types treated as screens (default: ${config.screenTypes.join(',')})
 
 Defaults come from ~/.fig-bridge/.env (or environment variables).
 Writes to ./.figma/<file>/ in the current folder. Requires the fig-bridge plugin open in Figma.`);
@@ -56,8 +57,11 @@ if (hub.role === 'error') {
   if (connected) {
     process.stderr.write(' connected\n');
     try {
+      const rawTypes = value('types');
+      const types = rawTypes !== undefined ? parseScreenTypes(rawTypes) : undefined;
       const r = await snapshot(hub, {
         file: value('file'), pages: value('pages')?.split(',').map(s => s.trim()).filter(Boolean), skipPattern: value('skip'),
+        screenTypes: types?.length ? types : undefined,
         force: flag('force'), scale, limit, json: flag('json'), icons: flag('icons'),
       });
       console.log(snapshotSummary(r));

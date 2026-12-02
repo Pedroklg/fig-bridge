@@ -23,6 +23,7 @@ Write-Host "✓ files installed to $Dest"
 
 $EnvFile = Join-Path $Dest '.env'
 if (-not (Test-Path $EnvFile)) { Copy-Item (Join-Path $Src '.env.example') $EnvFile }
+icacls $EnvFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
 if ($Token) {
   $secure = Read-Host 'Paste your Figma personal access token and press Enter' -AsSecureString
   $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
@@ -30,6 +31,14 @@ if ($Token) {
   [IO.File]::WriteAllText($EnvFile, ($lines -join "`n") + "`n", $Utf8)
   $plain = $null
   Write-Host "✓ token saved in $EnvFile"
+}
+if (-not (Select-String -Path $EnvFile -Pattern '^\s*(?:export\s+)?FIG_BRIDGE_SECRET=.*[^\s"'']' -CaseSensitive -Quiet)) {
+  $secret = (node -e "console.log(require('crypto').randomBytes(32).toString('hex'))" | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or -not $secret) { throw 'failed to generate FIG_BRIDGE_SECRET' }
+  $existing = [IO.File]::ReadAllText($EnvFile, $Utf8)
+  $sep = if ($existing.Length -gt 0 -and -not $existing.EndsWith("`n")) { "`n" } else { '' }
+  [IO.File]::AppendAllText($EnvFile, "${sep}FIG_BRIDGE_SECRET=$secret`n", $Utf8)
+  $secret = $null
 }
 icacls $EnvFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
 

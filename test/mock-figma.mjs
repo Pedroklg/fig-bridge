@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 const API = process.env.API || `http://127.0.0.1:${process.env.FIG_BRIDGE_PORT || 3790}`;
 const FILE = process.env.FILE_NAME || 'design';
+const SECRET = process.env.FIG_BRIDGE_SECRET || '';
+const HEADERS = SECRET ? { 'X-Fig-Bridge-Secret': SECRET } : {};
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 function png(w, h) {
@@ -55,6 +57,10 @@ const doc = mkNode({ id: '0:0', name: FILE, type: 'DOCUMENT', children: [
     ] },
     { id: '20:1', name: 'Onboarding', type: 'SECTION', width: 5000, height: 1500, children: [{ id: '20:2', name: 'Task list', type: 'FRAME', width: 1400, height: 800, children: [] }] },
     { id: '30:1', name: 'Hidden', type: 'FRAME', visible: false, width: 100, height: 100, children: [] },
+    { id: '50:1', name: 'Button / primary', type: 'COMPONENT', width: 120, height: 40 },
+    { id: '50:2', name: 'Badge', type: 'INSTANCE', width: 60, height: 20 },
+    { id: '50:3', name: 'Settings screen', type: 'INSTANCE', main: 'button', width: 1440, height: 900 },
+    { id: '50:4', name: 'Checkbox row', type: 'INSTANCE', width: 1458, height: 149 },
   ] },
   { id: '0:2', name: ' 📕 Cover', type: 'PAGE', children: [{ id: '40:1', name: 'Cover', type: 'FRAME', width: 1920, height: 1080, children: [] }] },
   { id: '0:4', name: '✏️ Wireframes', type: 'PAGE', children: [{ id: '40:2', name: 'Wire', type: 'FRAME', width: 400, height: 300, children: [] }] },
@@ -93,8 +99,8 @@ const client = 'mock' + Math.random().toString(36).slice(2, 6);
 const qs = () => new URLSearchParams({ client, file: info.file || '', key: info.key || '', page: info.page || '', v: info.v || '1' });
 function uiReceive(m) {
   if (m.type === 'info') info = m;
-  if (m.type === 'selection') fetch(`${API}/event?${qs()}`, { method: 'POST', body: JSON.stringify(m) }).catch(() => {});
-  if (m.type === 'result') fetch(`${API}/result?id=${m.id}&kind=${m.kind}`, { method: 'POST', body: m.kind === 'json' ? JSON.stringify(m.value) : m.value }).catch(() => {});
+  if (m.type === 'selection') fetch(`${API}/event?${qs()}`, { method: 'POST', headers: HEADERS, body: JSON.stringify(m) }).catch(() => {});
+  if (m.type === 'result') fetch(`${API}/result?id=${m.id}&kind=${m.kind}`, { method: 'POST', headers: HEADERS, body: m.kind === 'json' ? JSON.stringify(m.value) : m.value }).catch(() => {});
 }
 
 vm.runInNewContext(fs.readFileSync(path.join(here, '../plugin/code.js'), 'utf8'), { figma, __html__: '', console, Promise, Object, Math, String, Number, Array, DataView, Uint8Array, Map, Set, Error, JSON, Symbol });
@@ -107,7 +113,9 @@ process.on('message', m => {
 
 for (;;) {
   try {
-    const job = await (await fetch(`${API}/next?${qs()}`)).json();
+    const r = await fetch(`${API}/next?${qs()}`, { headers: HEADERS });
+    if (!r.ok) throw new Error(String(r.status));
+    const job = await r.json();
     if (job) ui.onmessage({ type: 'job', job });
   } catch { await new Promise(r => setTimeout(r, 300)); }
 }

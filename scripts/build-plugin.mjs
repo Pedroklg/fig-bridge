@@ -15,10 +15,26 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   process.exit(1);
 }
 
+const secret = config.secret;
+if (!secret) {
+  console.error('FIG_BRIDGE_SECRET is not set; run the installer');
+  process.exit(1);
+}
+
+const jsEsc = s => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/</g, '\\x3c').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+
 const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 fs.mkdirSync(outDir, { recursive: true });
 fs.copyFileSync(path.join(src, 'code.js'), path.join(outDir, 'code.js'));
-for (const [from, to] of [['manifest.template.json', 'manifest.json'], ['ui.html', 'ui.html']]) {
-  fs.writeFileSync(path.join(outDir, to), fs.readFileSync(path.join(src, from), 'utf8').replaceAll('__PORT__', String(port)));
-}
+fs.writeFileSync(
+  path.join(outDir, 'manifest.json'),
+  fs.readFileSync(path.join(src, 'manifest.template.json'), 'utf8').replaceAll('__PORT__', String(port)),
+);
+fs.writeFileSync(
+  path.join(outDir, 'ui.html'),
+  fs.readFileSync(path.join(src, 'ui.html'), 'utf8')
+    .replaceAll('__PORT__', String(port))
+    .replaceAll('__SECRET__', jsEsc(secret)),
+  { mode: 0o600 },
+);
 console.log(`plugin built for port ${port} in ${outDir}`);
