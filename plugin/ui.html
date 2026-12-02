@@ -6,11 +6,12 @@ const API = 'http://localhost:__PORT__';
 const SECRET = '__SECRET__';
 const HEADERS = { 'X-Fig-Bridge-Secret': SECRET };
 const client = Math.random().toString(36).slice(2, 10);
+const started = String(Date.now());
 const statusEl = document.getElementById('s'), detailEl = document.getElementById('d');
 let info = { file: '', key: '', page: '', v: '1' };
 let jobs = 0;
 
-const qs = () => new URLSearchParams({ client, file: info.file, key: info.key, page: info.page, v: info.v === '-1' ? String(Date.now()) : info.v });
+const qs = () => new URLSearchParams({ client, started, file: info.file, key: info.key, page: info.page, v: info.v === '-1' ? String(Date.now()) : info.v });
 const showDetail = () => { detailEl.textContent = `${info.file} · ${info.page}\n${jobs} commands served`; };
 
 onmessage = e => {

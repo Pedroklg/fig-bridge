@@ -111,7 +111,7 @@ export class Hub {
 
   async status() {
     if (this.role === 'follower') return (await this.rpc('__status', {})).value;
-    return { role: this.role, error: this.error, files: this.activeClients().map(c => ({ file: c.file, page: c.page, fileKey: c.fileKey || undefined })) };
+    return { role: this.role, error: this.error, files: this.activeClients().map(c => ({ file: c.file, page: c.page, fileKey: c.fileKey || undefined, since: c.firstSeen })) };
   }
 
   async pickClient(file) {
@@ -189,9 +189,11 @@ export class Hub {
   clientFor(url) {
     const id = url.searchParams.get('client') || 'default';
     let c = this.clients.get(id);
-    if (!c) { c = { id, file: '', page: '', fileKey: '', v: '0', queue: [], waiter: null, selection: [], selectionAt: 0, selWaiters: new Set(), lastSeen: 0 }; this.clients.set(id, c); }
+    if (!c) { c = { id, file: '', page: '', fileKey: '', v: '0', queue: [], waiter: null, selection: [], selectionAt: 0, selWaiters: new Set(), lastSeen: 0, firstSeen: Date.now() }; this.clients.set(id, c); }
     for (const k of ['file', 'page', 'v']) if (url.searchParams.has(k)) c[k] = url.searchParams.get(k);
     if (url.searchParams.get('key')) c.fileKey = url.searchParams.get('key');
+    const started = Number(url.searchParams.get('started'));
+    if (Number.isFinite(started) && started > 0) c.firstSeen = started;
     c.lastSeen = Date.now();
     return c;
   }
@@ -215,6 +217,7 @@ export class Hub {
 
     if (req.method === 'GET' && url.pathname === '/next') {
       const c = this.clientFor(url);
+      res.on('close', () => { if (!res.writableEnded) this.dropClient(c); });
       if (!c.queue.length) await new Promise(r => {
         const t = setTimeout(r, POLL_MS);
         c.waiter = () => { clearTimeout(t); r(); };
@@ -255,6 +258,16 @@ export class Hub {
     }
 
     res.writeHead(404, CORS); res.end();
+  }
+
+  dropClient(c) {
+    if (this.clients.get(c.id) !== c) return;
+    this.clients.delete(c.id);
+    c.waiter = null;
+    for (const job of c.queue.splice(0)) {
+      const p = this.pending.get(job.id);
+      if (p) { this.pending.delete(job.id); p.reject(new Error(`the fig-bridge plugin in "${c.file}" closed`)); }
+    }
   }
 
   stop() {

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { config, parseScreenTypes } from './config.mjs';
+import { openFigmaFile } from './figma-app.mjs';
 import { save, safeName, kb } from './files.mjs';
 import { treeText, cssText, framesText, nodesText, tokensText } from './format.mjs';
 import { NO_FILE_MSG } from './hub.mjs';
@@ -151,6 +152,26 @@ export function buildTools(hub) {
       },
     },
   ];
+
+  if (process.platform === 'linux') {
+    tools.push({
+      name: 'open_file',
+      description: 'Open a Figma link in figma-linux-next, start the fig-bridge plugin, and wait until it connects. Linux + figma-linux-next only; may restart the app only when restart is true — ask the user before passing restart: true.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Figma link (/design/, /file/, or /proto/)' },
+          restart: { type: 'boolean', default: false, description: 'Restart figma-linux-next with remote debugging if already running without it (ask the user before passing true)' },
+          devMode: { type: 'boolean', default: false, description: 'Switch to Dev Mode (Shift+D) before starting the plugin (for view-only files with a Dev or Full seat)' },
+        },
+        required: ['url'],
+      },
+      run: async a => {
+        const { file, converted } = await openFigmaFile(hub, { url: a.url, restart: !!a.restart, devMode: !!a.devMode });
+        return text(converted ? `connected: ${file} (converted /proto/ link to /design/)` : `connected: ${file}`);
+      },
+    });
+  }
 
   if (restEnabled()) {
     const keyOf = a => a.fileKey || parseFigmaUrl(a.url).fileKey || (() => { throw new Error('provide url or fileKey'); })();

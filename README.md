@@ -5,7 +5,7 @@ It provides pixel-identical renders, a compact layer tree, Dev Mode CSS, tokens,
 
 > fig-bridge is an independent open-source project. It is not affiliated with, endorsed by, or sponsored by Figma, Inc. Figma is a trademark of Figma, Inc.
 
-Docs: [Install](docs/install.md) · [Snapshot](docs/snapshot.md) · [Security](docs/security.md) · [Fidelity](docs/fidelity.md) · [Troubleshooting](docs/troubleshooting.md) · [Portuguese guide](docs/pt-BR/SETUP.md)
+Docs: [Install](docs/install.md) · [Open (Linux)](docs/open.md) · [Snapshot](docs/snapshot.md) · [Security](docs/security.md) · [Fidelity](docs/fidelity.md) · [Troubleshooting](docs/troubleshooting.md) · [Portuguese guide](docs/pt-BR/SETUP.md)
 
 ## Why
 
@@ -56,6 +56,7 @@ Import the manifest the installer prints in Figma Desktop: **Plugins → Develop
 
 - Local snapshot (MCP): run the `snapshot` tool in Claude Code to save `.figma/<file>/` ([docs/snapshot.md](docs/snapshot.md)).
 - Local snapshot (CLI): run `node ~/.fig-bridge/server/cli.mjs snapshot` from your project root ([docs/snapshot.md](docs/snapshot.md)).
+- Open link and start plugin automatically (Linux + `figma-linux-next`): run `node ~/.fig-bridge/server/cli.mjs open <url> [--snapshot]` or ask Claude (`open_file`) ([docs/open.md](docs/open.md)).
 
 ## Tools
 
@@ -74,6 +75,7 @@ Import the manifest the installer prints in Figma Desktop: **Plugins → Develop
 | `get_tokens` | Local variables by mode and file styles |
 | `get_node_json` | Full node JSON saved to disk |
 | `snapshot` | Create or update `.figma/<file>/` ([docs](docs/snapshot.md)) |
+| `open_file` | Open a Figma link and start the plugin in `figma-linux-next` (Linux only; [docs](docs/open.md)) |
 | `rest_export_png` | Optional PNG via REST API ([requires token](docs/security.md#rest-api-tools-optional)) |
 | `rest_get_nodes` | Optional node tree via REST API ([requires token](docs/security.md#rest-api-tools-optional)) |
 

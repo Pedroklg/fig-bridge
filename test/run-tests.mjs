@@ -53,6 +53,7 @@ const a = mcp('A');
 await a.req('initialize', {});
 const list = (await a.req('tools/list')).result.tools.map(t => t.name);
 ok(list.includes('get_tokens') && !list.includes('rest_export_png'), `tools without token: ${list.length} (${list.join(', ')})`);
+ok(process.platform === 'linux' ? list.includes('open_file') : !list.includes('open_file'), `open_file tool ${process.platform === 'linux' ? 'registered on Linux' : `omitted on ${process.platform}`}`);
 
 const noFileExpected = 'no Figma file connected. In Figma Desktop open the file and run Plugins → Development → fig-bridge (keep its window open).';
 let r = await a.tool('status');
@@ -87,11 +88,25 @@ ok(
 );
 
 const bigBody = Buffer.alloc(2 * 1024 * 1024, 'a');
-const bigEvent = await httpReq(port, 'POST', '/event', { 'X-Fig-Bridge-Secret': secret }, bigBody);
+const rejected = p => p.catch(e => (['EPIPE', 'ECONNRESET'].includes(e.code) ? { status: 413 } : Promise.reject(e)));
+const bigEvent = await rejected(httpReq(port, 'POST', '/event', { 'X-Fig-Bridge-Secret': secret }, bigBody));
 ok(bigEvent.status === 413, '/event with 2 MB body -> 413');
 
-const bigChunked = await httpReq(port, 'POST', '/event', { 'X-Fig-Bridge-Secret': secret, 'Transfer-Encoding': 'chunked' }, bigBody);
+const bigChunked = await rejected(httpReq(port, 'POST', '/event', { 'X-Fig-Bridge-Secret': secret, 'Transfer-Encoding': 'chunked' }, bigBody));
 ok(bigChunked.status === 413, '/event with 2 MB chunked body -> 413');
+
+const ghost = http.request({ host: '127.0.0.1', port, method: 'GET', path: '/next?client=ghost1&started=12345&file=Ghost%20file', headers: { 'X-Fig-Bridge-Secret': secret } });
+ghost.on('error', () => {});
+ghost.end();
+const statusRaw = async () => JSON.parse((await httpReq(port, 'POST', '/rpc', { 'X-Fig-Bridge-Secret': secret }, JSON.stringify({ cmd: '__status', args: {} }))).body).data.files;
+const statusFiles = async () => (await statusRaw()).map(x => x.file);
+await sleep(300);
+const ghostBefore = await statusFiles();
+ok((await statusRaw()).find(x => x.file === 'Ghost file')?.since === 12345, 'status reports the plugin start time as since');
+ghost.destroy();
+await sleep(300);
+const ghostAfter = await statusFiles();
+ok(ghostBefore.includes('Ghost file') && !ghostAfter.includes('Ghost file'), 'plugin client is dropped when its long-poll disconnects');
 
 const plugin = fork(path.join(root, 'test/mock-figma.mjs'), { env, silent: true });
 await sleep(800);
@@ -414,6 +429,63 @@ ok(
   && /^FIGMA_TOKEN=$/m.test(envExample),
   `.env.example covers all config keys (${configKeys.length}) and preserves installer patterns`,
 );
+
+const urlTests = await new Promise(res => {
+  const script = `
+    import { parseFigmaUrl } from ${JSON.stringify(new URL('../server/figma-app.mjs', import.meta.url).href)};
+    const out = {
+      design: parseFigmaUrl('https://www.figma.com/design/ABC123def/My-App?node-id=10-20&t=xyz'),
+      file: parseFigmaUrl('https://www.figma.com/file/XYZ789/Legacy?node-id=1-2'),
+      proto: parseFigmaUrl('https://www.figma.com/proto/P999/Flow?node-id=3-4&scaling=min-zoom'),
+      errors: [],
+    };
+    for (const bad of [
+      'https://www.figma.com/board/B123/Jam',
+      'https://www.figma.com/slides/S123/Deck',
+      'https://example.com/design/ABC123/NotFigma',
+      'not-a-url',
+    ]) {
+      try { parseFigmaUrl(bad); out.errors.push(null); } catch (e) { out.errors.push(e.message); }
+    }
+    console.log(JSON.stringify(out));
+  `;
+  const c = spawn('node', ['--input-type=module', '-e', script], { env, cwd: proj });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+let parsedUrls = null;
+try { parsedUrls = JSON.parse(urlTests.out); } catch {}
+ok(
+  urlTests.code === 0
+  && parsedUrls?.design?.url === 'https://www.figma.com/design/ABC123def/My-App?node-id=10-20&t=xyz'
+  && parsedUrls?.design?.key === 'ABC123def'
+  && parsedUrls?.design?.converted === false
+  && parsedUrls?.file?.url === 'https://www.figma.com/file/XYZ789/Legacy?node-id=1-2'
+  && parsedUrls?.file?.key === 'XYZ789'
+  && parsedUrls?.file?.converted === false
+  && parsedUrls?.proto?.url === 'https://www.figma.com/design/P999/Flow?node-id=3-4&scaling=min-zoom'
+  && parsedUrls?.proto?.key === 'P999'
+  && parsedUrls?.proto?.converted === true
+  && parsedUrls?.errors?.length === 4
+  && parsedUrls.errors.every(e => typeof e === 'string' && e.length > 0),
+  'parseFigmaUrl keeps design/file, converts proto preserving query/node-id, and rejects board/slides/non-figma',
+);
+
+const cliOpenBadUrl = await runNode('server/cli.mjs', ['open', 'https://www.figma.com/board/B123/Jam']);
+ok(cliOpenBadUrl.code !== 0 && cliOpenBadUrl.err.includes('/board/'), 'CLI open rejects unsupported board URL');
+
+const cliOpenNonFigma = await runNode('server/cli.mjs', ['open', 'https://example.com/design/ABC123/X']);
+ok(cliOpenNonFigma.code !== 0 && cliOpenNonFigma.err.includes('figma.com'), 'CLI open rejects non-Figma URL');
+
+if (process.platform !== 'linux') {
+  const cliOpenUnsupported = await runNode('server/cli.mjs', ['open', 'https://www.figma.com/design/ABC123/Test']);
+  ok(
+    cliOpenUnsupported.code !== 0 && cliOpenUnsupported.err.includes('open is only supported on Linux with figma-linux-next'),
+    `CLI open prints unsupported-platform message on ${process.platform}`,
+  );
+}
 
 const plugin2 = fork(path.join(root, 'test/mock-figma.mjs'), { env: { ...env, FILE_NAME: 'other file' }, silent: true });
 await sleep(800);

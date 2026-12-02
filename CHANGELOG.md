@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- `open` CLI command (`node cli.mjs open <url> [--restart] [--dev-mode] [--snapshot] …`) and `open_file` MCP tool (registered on Linux only) to launch or reuse `figma-linux-next` with loopback CDP (`--remote-debugging-port=0`), open a Figma file link (converting `/proto/` to `/design/`), start the `fig-bridge` development plugin through Quick Actions, wait for the plugin to connect, and optionally run `snapshot` (`server/figma-app.mjs`, `docs/open.md`; requires Node.js 22+).
+- Configuration variables `FIG_BRIDGE_FIGMA_APP`, `FIG_BRIDGE_FIGMA_ARGS`, and `FIG_BRIDGE_OPEN_TIMEOUT_SEC` in `server/config.mjs` and `.env.example`.
+
 ### Security
 - Require a per-install shared secret (`FIG_BRIDGE_SECRET`, sent in `X-Fig-Bridge-Secret` and verified with `crypto.timingSafeEqual`) on every local HTTP endpoint except `/health` and `OPTIONS`. Installers generate a 32-byte random hex secret in `~/.fig-bridge/.env` when missing, `scripts/build-plugin.mjs` injects it into `plugin/ui.html`, and the server enters `error` role if it is unset.
 - Allow only the `X-Fig-Bridge-Secret` header in CORS (plus `Access-Control-Allow-Private-Network` for the preflight), rejecting requests whose `Origin` header is present and not literally `null` (403).
@@ -18,6 +22,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Missing, empty, or whitespace-only values in `.env` or environment variables now fall back to defaults without numeric parse warnings (use `^$` for `FIG_BRIDGE_SKIP_PAGES` to skip no pages).
 - Reorganized `.env.example` into grouped sections with every configuration variable commented out with its default value (except `FIGMA_TOKEN=`).
 - Clarified the disconnected-plugin message returned by `status` and `pickClient` to instruct opening the file in Figma Desktop and keeping the plugin window open.
+
+### Fixed
+
+- The server drops a plugin client when its connection closes, and the plugin reports when it started, so a plugin restarted in the same file no longer receives commands meant for the old instance.
 
 ## [0.5.0] - 2026-12-01
 

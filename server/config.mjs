@@ -61,4 +61,7 @@ export const config = {
   snapshotCssDepth: num('FIG_BRIDGE_SNAPSHOT_CSS_DEPTH', 2),
   snapshotLimit: num('FIG_BRIDGE_SNAPSHOT_LIMIT', 40),
   pluginWaitSec: num('FIG_BRIDGE_PLUGIN_WAIT_SEC', 120),
+  figmaApp: String(get('FIG_BRIDGE_FIGMA_APP', 'figma-linux-next')).trim(),
+  figmaArgs: String(get('FIG_BRIDGE_FIGMA_ARGS', '')).trim().split(/\s+/).filter(Boolean),
+  openTimeoutSec: num('FIG_BRIDGE_OPEN_TIMEOUT_SEC', 90),
 };
