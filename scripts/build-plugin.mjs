@@ -11,7 +11,7 @@ if (!outDir) {
 
 const port = config.port;
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  console.error(`invalid FIG_BRIDGE_PORT: ${port} (expected integer 1-65535)`);
+  console.error(`invalid port: ${port} (expected integer 1-65535)`);
   process.exit(1);
 }
 

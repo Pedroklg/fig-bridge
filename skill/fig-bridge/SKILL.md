@@ -7,7 +7,7 @@ description: Use for tasks involving Figma designs (implement a screen or compon
 
 Use only on files you have permission to use.
 
-fig-bridge reads the design through the user's own Figma Desktop, using a local plugin built on the official Figma Plugin API. PNGs are rendered by Figma itself, and text, overrides and visibility come resolved. The plugin-based tools do not use the Figma REST API. Outputs go to `figma-exports/` in the folder where Claude Code was opened (change it with `FIG_BRIDGE_OUT` in `~/.fig-bridge/.env`).
+fig-bridge reads the design through the user's own Figma Desktop, using a local plugin built on the official Figma Plugin API. PNGs are rendered by Figma itself, and text, overrides and visibility come resolved. The plugin-based tools do not use the Figma REST API. Outputs go to `figma-exports/` in the folder where Claude Code was opened (change it with `out` in `~/.fig-bridge/config.json`).
 
 ## Start
 
@@ -16,7 +16,7 @@ If `.figma/` exists in the repo root, read the local snapshot first (skill `figm
 1. Run `status`:
    - **No files:** ask the user to run Plugins → Development → fig-bridge in Figma Desktop. In a view-only file, they must use Dev Mode.
    - **More than one file:** pass `file` in every call.
-   - **Port used by another program:** tell the user to free the port, or set `FIG_BRIDGE_PORT` in `~/.fig-bridge/.env`, run the installer again and re-import the plugin in Figma. A second Claude Code session is not a problem: it becomes a follower automatically.
+   - **Port used by another program:** tell the user to free the port, or set `port` in `~/.fig-bridge/config.json`, run the installer again and re-import the plugin in Figma. A second Claude Code session is not a problem: it becomes a follower automatically.
 2. Find the node:
    - Link with `node-id=12-34`: pass `url` directly.
    - "What is selected": `get_selection`.
@@ -73,7 +73,7 @@ If `.figma/` exists in the repo root, read the local snapshot first (skill `figm
 
 ## REST tools (optional)
 
-If the user's `~/.fig-bridge/.env` has `FIGMA_TOKEN`, `rest_export_png` and `rest_get_nodes` exist. They call the Figma REST API with the user's own token, count against the REST API rate limit, and cache responses for 24 h (`FIG_BRIDGE_REST_CACHE_HOURS`). Use them only when Figma Desktop is not available. On a 429, do not retry: tell the user the wait time from the error.
+If the user's `~/.fig-bridge/.env` has `FIGMA_TOKEN`, `rest_export_png` and `rest_get_nodes` exist. They call the Figma REST API with the user's own token, count against the REST API rate limit, and cache responses for 24 h (`restCacheHours` in `~/.fig-bridge/config.json`). Use them only when Figma Desktop is not available. On a 429, do not retry: tell the user the wait time from the error.
 
 ## When the design looks wrong
 

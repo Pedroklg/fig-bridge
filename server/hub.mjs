@@ -91,7 +91,7 @@ export class Hub {
     if (await this.listen()) return;
     if (await this.leaderAlive()) { this.role = 'follower'; log(`follower: using leader at ${this.base}`); return; }
     this.role = 'error';
-    this.error = `port ${config.port} is used by another program. Free it, or set FIG_BRIDGE_PORT in ~/.fig-bridge/.env, run the installer again and re-import the plugin.`;
+    this.error = `port ${config.port} is used by another program. Free it, or set "port" in ~/.fig-bridge/config.json, run the installer again and re-import the plugin.`;
     log(this.error);
   }
 

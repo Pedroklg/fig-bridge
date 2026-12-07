@@ -43,12 +43,14 @@ jobs:
         run: pwsh -File scripts/install.ps1
       - shell: pwsh
         run: |
+          if (-not (Test-Path "$env:FIG_BRIDGE_HOME\config.json")) { throw 'config.json not created' }
           Add-Content "$env:FIG_BRIDGE_HOME\.env" "CI_MARKER=keep"
+          [IO.File]::WriteAllText("$env:FIG_BRIDGE_HOME\config.json", '{"CI_MARKER":"keep"}', [System.Text.UTF8Encoding]::new($false))
           powershell -ExecutionPolicy Bypass -File scripts/install.ps1
       - shell: pwsh
         run: |
           $h = $env:FIG_BRIDGE_HOME
-          foreach ($f in 'server\index.mjs', 'server\cli.mjs', 'tools\measure.mjs', '.env', 'plugin\code.js') {
+          foreach ($f in 'server\index.mjs', 'server\cli.mjs', 'tools\measure.mjs', '.env', 'config.json', 'plugin\code.js') {
             if (-not (Test-Path "$h\$f")) { throw "missing $f" }
           }
           if (Test-Path "$h\plugin\manifest.template.json") { throw 'unexpected manifest.template.json' }
@@ -57,11 +59,14 @@ jobs:
           $ui = Get-Content "$h\plugin\ui.html" -Raw
           if ($ui -notmatch 'localhost:4567' -or $ui -match '__PORT__') { throw 'bad ui.html port' }
           if ((Get-Content "$h\.env" -Raw) -notmatch 'CI_MARKER=keep') { throw '.env was overwritten' }
+          if ((Get-Content "$h\config.json" -Raw) -notmatch 'CI_MARKER') { throw 'config.json was overwritten' }
           foreach ($s in 'fig-bridge', 'figma-snapshot') {
             if (-not (Test-Path "$HOME\.claude\skills\$s\SKILL.md")) { throw "missing skill $s" }
           }
           node "$h\server\cli.mjs" --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "cli exited $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { throw "cli --help exited $LASTEXITCODE" }
+          node "$h\server\cli.mjs" config | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "cli config exited $LASTEXITCODE" }
 
   install-unix:
     runs-on: ubuntu-latest
@@ -76,17 +81,20 @@ jobs:
       - run: echo "FIG_BRIDGE_HOME=$RUNNER_TEMP/fb-home" >> "$GITHUB_ENV"
       - run: bash scripts/install.sh
       - run: |
+          test -f "$FIG_BRIDGE_HOME/config.json"
           echo "CI_MARKER=keep" >> "$FIG_BRIDGE_HOME/.env"
+          printf '{"CI_MARKER":"keep"}\n' > "$FIG_BRIDGE_HOME/config.json"
           bash scripts/install.sh
       - run: |
           set -euo pipefail
           h="$FIG_BRIDGE_HOME"
-          for f in server/index.mjs server/cli.mjs tools/measure.mjs .env plugin/code.js; do
+          for f in server/index.mjs server/cli.mjs tools/measure.mjs .env config.json plugin/code.js; do
             test -f "$h/$f"
           done
           test ! -e "$h/plugin/manifest.template.json"
           test "$(stat -c '%a' "$h/.env")" = "600"
           grep -q 'CI_MARKER=keep' "$h/.env"
+          grep -q 'CI_MARKER' "$h/config.json"
           node -e '
             const fs = require("fs");
             const h = process.env.FIG_BRIDGE_HOME;
@@ -98,3 +106,4 @@ jobs:
           test -f "$HOME/.claude/skills/fig-bridge/SKILL.md"
           test -f "$HOME/.claude/skills/figma-snapshot/SKILL.md"
           node "$h/server/cli.mjs" --help >/dev/null
+          node "$h/server/cli.mjs" config >/dev/null

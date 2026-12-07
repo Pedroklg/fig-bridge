@@ -4,7 +4,7 @@
 
 **Uso pretendido.** O fig-bridge serve para extrair designs de arquivos que você tem permissão de acessar e usar, no seu próprio trabalho de desenvolvimento. Ele respeita as permissões do Figma: só lê o que a sua conta já enxerga. Em arquivos só de leitura, o plugin roda apenas pelo Dev Mode, que exige assento Dev ou Full. Ele nunca edita arquivos. Você é responsável por seguir os termos do Figma e as regras da organização dona do arquivo.
 
-**Privacidade e segurança.** Tudo roda localmente e o servidor aceita apenas endereços de loopback (`127.0.0.1`, `localhost` ou `::1`; qualquer outro valor em `FIG_BRIDGE_HOST` cai para `127.0.0.1`). Todas as rotas HTTP locais (exceto `/health` e `OPTIONS`) exigem um segredo compartilhado gerado por instalação (`FIG_BRIDGE_SECRET`, no cabeçalho `X-Fig-Bridge-Secret`, salvo em `~/.fig-bridge/.env` e embutido no plugin; não compartilhe). O servidor também valida `Host` (somente loopback na porta configurada, contra DNS rebinding) e `Origin` (apenas ausente ou `null`, a origem do iframe do plugin; qualquer outra recebe 403), além de limitar o tamanho dos corpos de requisição (1 MB em `/event` e `/rpc`; 512 MB em `/result`). Nada é enviado a terceiros; as únicas chamadas externas são as tools REST opcionais para `api.figma.com`, com o seu token. Snapshots e exports ficam na sua máquina. Não faça commit de `.figma/` nem de `figma-exports/`: podem conter designs confidenciais.
+**Privacidade e segurança.** Tudo roda localmente e o servidor aceita apenas endereços de loopback (`127.0.0.1`, `localhost` ou `::1`; qualquer outro valor em `host` cai para `127.0.0.1`). Todas as rotas HTTP locais (exceto `/health` e `OPTIONS`) exigem um segredo compartilhado gerado por instalação (`FIG_BRIDGE_SECRET`, no cabeçalho `X-Fig-Bridge-Secret`, salvo em `~/.fig-bridge/.env` e embutido no plugin; não compartilhe). O servidor também valida `Host` (somente loopback na porta configurada, contra DNS rebinding) e `Origin` (apenas ausente ou `null`, a origem do iframe do plugin; qualquer outra recebe 403), além de limitar o tamanho dos corpos de requisição (1 MB em `/event` e `/rpc`; 512 MB em `/result`). Nada é enviado a terceiros; as únicas chamadas externas são as tools REST opcionais para `api.figma.com`, com o seu token. Snapshots e exports ficam na sua máquina. Não faça commit de `.figma/` nem de `figma-exports/`: podem conter designs confidenciais.
 
 Documentação completa (em inglês): [README.md](../../README.md).
 
@@ -27,7 +27,7 @@ Primeiro, clone o repositório:
 git clone https://github.com/Pedroklg/fig-bridge.git
 ```
 
-O instalador copia o projeto para `~/.fig-bridge`, cria `~/.fig-bridge/.env` a partir de `.env.example`, gera um segredo compartilhado (`FIG_BRIDGE_SECRET`), gera o plugin com a porta e o segredo configurados, instala as duas skills em `~/.claude/skills/` e registra o MCP com `claude mcp add fig-bridge -s user`.
+O instalador copia o projeto para `~/.fig-bridge`, cria `~/.fig-bridge/.env` a partir de `.env.example` e `~/.fig-bridge/config.json` (`{}`) se ainda não existirem, gera um segredo compartilhado (`FIG_BRIDGE_SECRET`), gera o plugin com a porta e o segredo configurados, instala as duas skills em `~/.claude/skills/` e registra o MCP com `claude mcp add fig-bridge -s user`.
 
 ---
 
@@ -115,7 +115,7 @@ Para ter uma cópia local do arquivo numa pasta e consultar sem chamar o Figma d
    ```
    No Windows: `node $HOME\.fig-bridge\server\cli.mjs snapshot`.
 
-   O CLI espera o plugin conectar por até 120 s (`FIG_BRIDGE_PLUGIN_WAIT_SEC`). Se o plugin já estava aberto antes de uma atualização, feche e abra de novo.
+   O CLI espera o plugin conectar por até 120 s (`snapshot.pluginWaitSec` no `config.json`). Se o plugin já estava aberto antes de uma atualização, feche e abra de novo.
 2. O resultado fica em `.figma/<arquivo>/`, e o `INDEX.md` é a porta de entrada. Vem por tela, em `screens/`, os arquivos `screen.png`, `tree.txt` e `css.txt`, além de `tokens.md` (usados, definidos e paleta observada), `components.md` e `flows.md`. Quando o projeto é um repositório git, `.figma/` entra no `.gitignore` sozinha.
 3. Quando o design mudar, rode de novo: só as telas alteradas são refeitas e as apagadas no Figma saem da pasta.
 
@@ -124,38 +124,38 @@ Para ter uma cópia local do arquivo numa pasta e consultar sem chamar o Figma d
 | `--force` | Refaz tudo |
 | `--pages "Protótipo,Fluxo"` | Só as páginas cujo nome contém um dos termos (substitui o padrão de páginas ignoradas) |
 | `--skip <regex>` | Troca o padrão de páginas ignoradas |
-| `--types <A,B>` | Tipos de nó tratados como tela (padrão `FIG_BRIDGE_SCREEN_TYPES`, `FRAME,GROUP`) |
+| `--types <A,B>` | Tipos de nó tratados como tela (padrão `snapshot.screenTypes`, `FRAME,GROUP`) |
 | `--scale 1` | PNGs menores (padrão 2x) |
 | `--limit <n>` | Máximo de telas refeitas nesta execução (padrão: sem limite no CLI) |
 | `--json` | Salva também o `node.json` de cada tela (grande; só para o measure) |
 | `--icons` | Exporta os ícones usados para `icons/*.svg` (sem isso, o `components.md` lista o id para `export_svg`) |
 | `--file <nome>` | Escolhe o arquivo quando o plugin está aberto em mais de um |
 
-A tool `snapshot` do MCP refaz no máximo `FIG_BRIDGE_SNAPSHOT_LIMIT` telas por chamada (padrão 40); se o resumo indicar telas pendentes, chame de novo.
+A tool `snapshot` do MCP refaz no máximo `snapshot.limit` telas por chamada (padrão 40); se o resumo indicar telas pendentes, chame de novo.
 
-Por padrão ficam de fora os frames ocultos e as páginas cujo nome casa com o padrão `FIG_BRIDGE_SKIP_PAGES` (capa, cover, thumbnail, descartado, archive, deprecated, lixeira, rascunho, draft, wireframe, bench, referência, inspiração, moodboard). Uma tela que falhar não interrompe as outras: ela aparece na lista de erros do `INDEX.md`.
+Por padrão ficam de fora os frames ocultos e as páginas cujo nome casa com o padrão `snapshot.skipPages` (capa, cover, thumbnail, descartado, archive, deprecated, lixeira, rascunho, draft, wireframe, bench, referência, inspiração, moodboard). Uma tela que falhar não interrompe as outras: ela aparece na lista de erros do `INDEX.md`.
 
-Limitações: o plugin precisa estar aberto nesse arquivo (o Figma roda um plugin por vez); por padrão entram como telas apenas `FRAME` e `GROUP` no topo da página ou dentro de `SECTION`, além de `COMPONENT` e `INSTANCE` no topo ou dentro de `SECTION` cujo menor lado tenha ≥ `FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE` px (padrão 320; `0` desativa) — componentes/instâncias menores e `COMPONENT_SET` ficam de fora (use `--types`, `types` na tool MCP ou `FIG_BRIDGE_SCREEN_TYPES` para incluí-los); a profundidade do CSS é limitada; ícones são detectados por tamanho; só ações de protótipo que navegam para um nó, voltam ou abrem uma URL viram fluxos.
+Limitações: o plugin precisa estar aberto nesse arquivo (o Figma roda um plugin por vez); por padrão entram como telas apenas `FRAME` e `GROUP` no topo da página ou dentro de `SECTION`, além de `COMPONENT` e `INSTANCE` no topo ou dentro de `SECTION` cujo menor lado tenha ≥ `snapshot.componentMinSize` px (padrão 320; `0` desativa) — componentes/instâncias menores e `COMPONENT_SET` ficam de fora (use `--types`, `types` na tool MCP ou `snapshot.screenTypes` no `config.json` para incluí-los); a profundidade do CSS é limitada; ícones são detectados por tamanho; só ações de protótipo que navegam para um nó, voltam ou abrem uma URL viram fluxos.
 
 ## Configuração
 
-As configurações ficam em `~/.fig-bridge/.env` (Windows: `C:\Users\<usuário>\.fig-bridge\.env`), criado a partir de [.env.example](../../.env.example), onde cada variável está documentada com seu padrão. Valores ausentes ou vazios usam o padrão, e variáveis de ambiente têm prioridade sobre o arquivo.
+As preferências ficam em `~/.fig-bridge/config.json` (Windows: `C:\Users\<usuário>\.fig-bridge\config.json`), e os segredos (`FIG_BRIDGE_SECRET` e `FIGMA_TOKEN`) ficam em `~/.fig-bridge/.env` (Windows: `C:\Users\<usuário>\.fig-bridge\.env`), criado a partir de [.env.example](../../.env.example). Valores ausentes usam o padrão, e variáveis de ambiente têm prioridade sobre os arquivos (veja a tabela completa em [docs/configuration.md](../configuration.md)). Para conferir os valores ativos e a origem de cada opção, rode `node ~/.fig-bridge/server/cli.mjs config`.
 
-Depois de editar o `.env`, reinicie o Claude Code; após mudar `FIG_BRIDGE_PORT` ou `FIG_BRIDGE_SECRET`, rode o instalador de novo e reabra (ou reimporte, no caso da porta) o plugin no Figma.
+Depois de editar o `config.json` ou o `.env`, reinicie o Claude Code; após mudar `"port"` no `config.json` ou `FIG_BRIDGE_SECRET` no `.env`, rode o instalador de novo e reabra (ou reimporte, no caso da porta) o plugin no Figma.
 
 ## Token (opcional)
 
-O token só liga `rest_export_png` e `rest_get_nodes`, para trabalhar sem o Figma aberto. Essas tools chamam `api.figma.com` com o seu token e contam no limite de requisições da REST API do Figma; as respostas ficam em cache (`FIG_BRIDGE_REST_CACHE_HOURS`). Num erro 429 a chamada para e mostra o tempo de espera informado pelo Figma; nada é repetido automaticamente.
+O token só liga `rest_export_png` e `rest_get_nodes`, para trabalhar sem o Figma aberto. Essas tools chamam `api.figma.com` com o seu token e contam no limite de requisições da REST API do Figma; as respostas ficam em cache (`restCacheHours` no `config.json`). Num erro 429 a chamada para e mostra o tempo de espera informado pelo Figma; nada é repetido automaticamente.
 
 1. No Figma: seu nome (canto superior esquerdo) → **Settings → Security → Personal access tokens → Generate new token**.
 2. Escopo: **File content: Read only**. Escolha uma expiração curta.
 3. Rode o instalador de novo com `--token` (ou `-Token` no Windows) e cole o token quando pedir. Ele vai para `~/.fig-bridge/.env`, com leitura restrita ao seu usuário.
 
-Para editar à mão, abra o `.env`. Nunca coloque esse arquivo dentro de um repositório. O token é pessoal, fica só na sua máquina e só é usado pelas duas tools REST.
+Para editar o token à mão, abra o `.env`. Nunca coloque `.env` ou `config.json` dentro de um repositório. O token é pessoal, fica só na sua máquina e só é usado pelas duas tools REST.
 
 ## Atualizar e desinstalar
 
-- **Atualizar:** rode `git pull` e o instalador de novo. O `.env` é mantido. Feche e abra o plugin no Figma para ele pegar o código novo.
+- **Atualizar:** rode `git pull` e o instalador de novo. O `.env` e o `config.json` são mantidos. Feche e abra o plugin no Figma para ele pegar o código novo.
 - **Desinstalar:**
   ```bash
   claude mcp remove fig-bridge -s user
@@ -171,9 +171,9 @@ Para editar à mão, abra o `.env`. Nunca coloque esse arquivo dentro de um repo
 | `status`: "no Figma file connected…" | Abra o arquivo no Figma Desktop, rode **Plugins → Development → fig-bridge** e mantenha a janela aberta. |
 | Erro `401` (unauthorized) ou `FIG_BRIDGE_SECRET is not set` | Rode o instalador de novo, reinicie o Claude Code e feche e abra o plugin novamente no Figma. |
 | Erro dizendo que há N arquivos conectados | Passe `file` com o nome do arquivo, ou feche o plugin nos outros. |
-| "port … is used by another program" | Outro programa usa a porta. Libere-a, ou mude `FIG_BRIDGE_PORT` no `.env`, rode o instalador de novo e reimporte o plugin. |
+| "port … is used by another program" | Outro programa usa a porta. Libere-a, ou mude `"port"` em `~/.fig-bridge/config.json`, rode o instalador de novo e reimporte o plugin. |
 | Plugin não pega código novo | Feche e abra o plugin. Se continuar, reimporte o manifest. |
 | Plugin não aparece num arquivo só de leitura | Mude para o Dev Mode (assento Dev ou Full) e rode por lá. |
-| Snapshot fica esperando o plugin | Abra (ou reabra) o plugin fig-bridge no arquivo dentro de `FIG_BRIDGE_PLUGIN_WAIT_SEC` segundos. |
+| Snapshot fica esperando o plugin | Abra (ou reabra) o plugin fig-bridge no arquivo dentro de `snapshot.pluginWaitSec` segundos (padrão 120). |
 | `tree.txt` com `⚠ component set has errors in Figma` | O component set tem erro no próprio Figma (aviso amarelo ao selecioná-lo). A tela sai normal, só sem as props daquela instância. Corrija o componente no Figma. |
 | `rest_*`: 429 | O limite de requisições da REST API foi atingido. O erro diz quando tentar de novo; espere até lá. |
