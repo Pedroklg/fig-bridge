@@ -4,18 +4,24 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
+Upgrading: run the installer again, which creates `~/.fig-bridge/config.json`. If `~/.fig-bridge/.env` has settings other than `FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`, move them to `config.json` (see [docs/configuration.md](docs/configuration.md)); they are now ignored with a warning. Close older Claude Code sessions so the new version serves the plugin.
+
 ### Added
-- `config` CLI subcommand (`node cli.mjs config`) to print active settings, their sources (`env`, `config.json`, `.env`, or `default`), and config file paths while masking secret values.
-- `open.userDataDir` (`FIG_BRIDGE_FIGMA_USER_DATA_DIR`) and auto-detection of `figma-linux-next` user data directories across snap, flatpak, native `$XDG_CONFIG_HOME` / `~/.config`, `--user-data-dir=` in `/proc/<pid>/cmdline`, and recent `DevToolsActivePort` files validated with `GET /json/version`.
-- Automatic duplication of view-only files to drafts in `open` / `open_file` via Quick Actions ("Duplicate to your drafts", respecting owner copy permissions), configurable via `open.duplicate` (`"auto"` default), `--duplicate` / `--no-duplicate`, `--fresh-copy` / `freshCopy`, with `~/.fig-bridge/copies.json` reuse, preserved `node-id`, and snapshot sharing of the original `.figma/<name>/` folder and `INDEX.md` header.
-- CLI `open <url> [url…]` support for multiple links: groups by file key, opens sequentially, continues on errors, prints a per-file summary, exits non-zero if any failed, and targets the connected `clientId` per tab when `--snapshot` runs.
-- Old-leader version detection on followers (`status` and tool errors warn when the leader is older), graceful idle leader hand-off to newer followers via `X-Fig-Bridge-Version`, and pre-install `/health` warning in `install.sh` and `install.ps1`.
+- `config` CLI command: shows each setting, where it came from and the config file paths, with secrets masked.
+- `open` finds the figma-linux-next data folder of snap, flatpak and native installs, or uses `open.userDataDir`.
+- `open` duplicates view-only files to your drafts with Figma's "Duplicate to your drafts", only when the owner allows copies. Copies are reused from `~/.fig-bridge/copies.json`; `--duplicate`, `--no-duplicate` and `--fresh-copy` (MCP `duplicate`, `freshCopy`) override it. A copy's snapshot goes to the original's `.figma/<name>/` folder.
+- `open` takes several links: links to the same file open once, files open one at a time, a failure does not stop the rest, and a summary is printed.
+- `SECURITY.md` explains how to report a vulnerability privately.
 
 ### Changed
-- Preferences moved from `.env` to `~/.fig-bridge/config.json` (`FIG_BRIDGE_CONFIG` overrides the path); `.env` now only holds secrets (`FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`). Other `FIG_BRIDGE_*` keys in `.env` are now ignored with a warning, so users with custom settings must move them to `config.json` (see [docs/configuration.md](docs/configuration.md)).
-- Snap running-process detection now matches `/snap/figma-linux-next/*` executables when `open.app` is the `/snap/bin/figma-linux-next` wrapper (which resolves to `/usr/bin/snap`).
-- The skills tell the agent to use `open_file` on Linux with `figma-linux-next` when no file is connected and the user gave a Figma link.
-- `SECURITY.md` explains how to report a vulnerability privately.
+- Preferences live in `~/.fig-bridge/config.json`; `.env` keeps only `FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`. `FIG_BRIDGE_*` environment variables still override `config.json`.
+- An older fig-bridge still serving after an upgrade hands over to the new version when idle; until then `status` warns about it. The installers warn when fig-bridge is running.
+- The skills tell the agent to call `open_file` on Linux when no file is connected and the user gave a Figma link.
+
+### Fixed
+- `open` recognizes a running snap install launched through `/snap/bin/figma-linux-next`.
 
 ## [0.6.0] - 2026-12-02
 
