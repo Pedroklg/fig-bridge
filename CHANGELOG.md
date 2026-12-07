@@ -17,7 +17,7 @@ Upgrading: run the installer again, which creates `~/.fig-bridge/config.json`. I
 
 ### Changed
 - Preferences live in `~/.fig-bridge/config.json`; `.env` keeps only `FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`. `FIG_BRIDGE_*` environment variables still override `config.json`.
-- An older fig-bridge still serving after an upgrade hands over to the new version when idle; until then `status` warns about it. The installers warn when fig-bridge is running.
+- `status` warns when an older fig-bridge is still serving after an upgrade. From 0.7.0 on, an older server hands over to the newer one when idle. The installers warn when fig-bridge is running.
 - The skills tell the agent to call `open_file` on Linux when no file is connected and the user gave a Figma link.
 
 ### Fixed
