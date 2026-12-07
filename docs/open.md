@@ -51,11 +51,11 @@ Claude should ask before passing `restart: true`, since restarting closes and re
 - **`--dev-mode` / `devMode: true`:** sends `Shift+D` once on the first attempt before Quick Actions so the plugin can run in Dev Mode on view-only files (requires a Dev or Full seat).
 - **`/proto/` links:** prototype player links (`/proto/<key>/...`) do not run plugins. `open` converts them to `/design/<key>/...` (preserving query parameters such as `node-id`, including instance IDs) and prints a notice. `/board/`, `/slides/`, and other non-design link types are refused.
 - **`-h`, `--help`:** prints CLI usage and exits `0` (invoking `cli.mjs` with no subcommand, unknown flags, or missing option values exits `1`). Supports `--flag=value` syntax as well as `--flag value`.
-- **Configuration (`~/.fig-bridge/.env`):**
-  - `FIG_BRIDGE_FIGMA_APP` — binary name or path (default `figma-linux-next`).
-  - `FIG_BRIDGE_FIGMA_ARGS` — extra arguments split on whitespace (default empty).
-  - `FIG_BRIDGE_OPEN_TIMEOUT_SEC` — seconds to wait for the file tab and canvas to load (default `90`).
-  - `FIG_BRIDGE_PLUGIN_WAIT_SEC` — seconds to wait for the plugin to connect to the server (default `120`).
+- **Configuration (`~/.fig-bridge/config.json`):**
+  - `open.app` — binary name or path (default `"figma-linux-next"`).
+  - `open.args` — extra arguments as an array of strings or space-separated string (default `[]`).
+  - `open.timeoutSec` — seconds to wait for the file tab and canvas to load (default `90`).
+  - `snapshot.pluginWaitSec` — seconds to wait for the plugin to connect to the server (default `120`).
 
 ## Security
 
@@ -72,6 +72,6 @@ Chrome DevTools Protocol (CDP) gives full control of the logged-in `figma-linux-
 
 ## WSL notes
 
-- **WebGL warning ("trouble with WebGL"):** set `FIG_BRIDGE_FIGMA_ARGS=--ignore-gpu-blocklist` in `~/.fig-bridge/.env`.
-- **GPU acceleration (D3D12):** set `GALLIUM_DRIVER=d3d12` in your shell environment (not in `FIG_BRIDGE_FIGMA_ARGS`).
+- **WebGL warning ("trouble with WebGL"):** set `"open": { "args": ["--ignore-gpu-blocklist"] }` in `~/.fig-bridge/config.json` (or `FIG_BRIDGE_FIGMA_ARGS=--ignore-gpu-blocklist` in your environment).
+- **GPU acceleration (D3D12):** set `GALLIUM_DRIVER=d3d12` in your shell environment (not in `open.args`).
 - **One-time login callback:** WSL's `xdg-open` forwards links to Windows, which can send OAuth login callbacks to Windows apps instead of `figma-linux-next`. Launch `figma-linux-next` with `XDG_CURRENT_DESKTOP=X-Generic` during login if needed.

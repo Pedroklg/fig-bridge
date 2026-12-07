@@ -47,6 +47,9 @@ if ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?FIG_BRIDGE_SECRET=.*[^[:space:]
   chmod 600 "$ENV_FILE"
 fi
 
+CONFIG_FILE="$DEST/config.json"
+[ -f "$CONFIG_FILE" ] || printf '{}\n' > "$CONFIG_FILE"
+
 rm -rf "$DEST/plugin"
 FIG_BRIDGE_HOME="$DEST" node "$SRC/scripts/build-plugin.mjs" "$DEST/plugin"
 
@@ -84,4 +87,4 @@ if [ -n "${WSL_DISTRO_NAME:-}" ]; then
 else
   echo "  $MANIFEST"
 fi
-echo "If you change FIG_BRIDGE_PORT, run the installer again and re-import the plugin in Figma."
+echo 'If you change "port" in config.json, run the installer again and re-import the plugin in Figma.'

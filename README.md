@@ -5,7 +5,7 @@ It provides pixel-identical renders, a compact layer tree, Dev Mode CSS, tokens,
 
 > fig-bridge is an independent open-source project. It is not affiliated with, endorsed by, or sponsored by Figma, Inc. Figma is a trademark of Figma, Inc.
 
-Docs: [Install](docs/install.md) · [Open (Linux)](docs/open.md) · [Snapshot](docs/snapshot.md) · [Security](docs/security.md) · [Fidelity](docs/fidelity.md) · [Troubleshooting](docs/troubleshooting.md) · [Portuguese guide](docs/pt-BR/SETUP.md)
+Docs: [Install](docs/install.md) · [Configuration](docs/configuration.md) · [Open (Linux)](docs/open.md) · [Snapshot](docs/snapshot.md) · [Security](docs/security.md) · [Fidelity](docs/fidelity.md) · [Troubleshooting](docs/troubleshooting.md) · [Portuguese guide](docs/pt-BR/SETUP.md)
 
 ## Why
 
@@ -81,7 +81,7 @@ Import the manifest the installer prints in Figma Desktop: **Plugins → Develop
 
 ## Configuration
 
-Settings live in `~/.fig-bridge/.env` (created from [.env.example](.env.example)), where every option is documented with its default. Missing or empty values fall back to defaults, and environment variables override the file. Restart Claude Code after editing; after changing `FIG_BRIDGE_PORT` or `FIG_BRIDGE_SECRET`, run the installer again and reopen (or re-import, for port changes) the plugin.
+Settings live in `~/.fig-bridge/config.json`, while secrets (`FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`) live in `~/.fig-bridge/.env` (created from [.env.example](.env.example)). Missing values fall back to defaults, and environment variables override the files. Run `node ~/.fig-bridge/server/cli.mjs config` to inspect the active settings and sources — see [docs/configuration.md](docs/configuration.md) for the full table. Restart Claude Code after editing; after changing `"port"` in `config.json` or `FIG_BRIDGE_SECRET` in `.env`, run the installer again and reopen (or re-import, for port changes) the plugin.
 
 ## Privacy & security
 

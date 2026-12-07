@@ -483,121 +483,291 @@ ok(
   'plugin snapshot_list disables component screen rule when componentScreenMinSize=0',
 );
 
-const emptyFallback = await new Promise(res => {
+const cleanCfgEnv = (overrides = {}) => {
+  const e = { ...process.env };
+  for (const k of Object.keys(e)) if (k.startsWith('FIG_BRIDGE_') || k === 'FIGMA_TOKEN') delete e[k];
+  return { ...e, FIG_BRIDGE_HOME: path.join(tmp, 'clean-home'), ...overrides };
+};
+const loadCfg = (extraEnv = {}) => new Promise(res => {
   const c = spawn(
     'node',
-    ['--input-type=module', '-e', `const { config } = await import(${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}); console.log(JSON.stringify({ out: config.out, scale: config.snapshotScale, skip: config.skipPages, types: config.screenTypes }))`],
-    {
-      env: {
-        ...env,
-        FIG_BRIDGE_HOME: path.join(tmp, 'empty-env-home'),
-        FIG_BRIDGE_OUT: '',
-        FIG_BRIDGE_SNAPSHOT_SCALE: '',
-        FIG_BRIDGE_SKIP_PAGES: '  ',
-        FIG_BRIDGE_SCREEN_TYPES: '',
-      },
-      cwd: proj,
-    },
+    ['--input-type=module', '-e', `const { config, configEntries, configPaths } = await import(${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}); console.log(JSON.stringify({ config, configEntries, configPaths }));`],
+    { env: cleanCfgEnv(extraEnv), cwd: proj },
   );
   let out = '', err = '';
   c.stdout.on('data', d => out += d);
   c.stderr.on('data', d => err += d);
-  c.on('close', code => res({ code, out, err }));
+  c.on('close', code => {
+    let data = null;
+    try { data = JSON.parse(out); } catch {}
+    res({ code, out, err, data });
+  });
 });
-let emptyParsed = null;
-try { emptyParsed = JSON.parse(emptyFallback.out); } catch {}
+
+const emptyFallback = await loadCfg({
+  FIG_BRIDGE_HOME: path.join(tmp, 'empty-env-home'),
+  FIG_BRIDGE_OUT: '',
+  FIG_BRIDGE_SNAPSHOT_SCALE: '',
+  FIG_BRIDGE_SKIP_PAGES: '  ',
+  FIG_BRIDGE_SCREEN_TYPES: '',
+});
 ok(
   emptyFallback.code === 0
-  && Boolean(emptyParsed?.out?.endsWith('figma-exports'))
-  && emptyParsed?.scale === 2
-  && emptyParsed?.skip === 'capa|cover|thumbnail|descartad|discard|archiv|deprecat|lixeira|trash|rascunho|draft|wireframe|bench|refer[eê]nc|inspira|moodboard'
-  && JSON.stringify(emptyParsed?.types) === '["FRAME","GROUP"]'
+  && Boolean(emptyFallback.data?.config?.out?.endsWith('figma-exports'))
+  && emptyFallback.data?.config?.snapshotScale === 2
+  && emptyFallback.data?.config?.skipPages === 'capa|cover|thumbnail|descartad|discard|archiv|deprecat|lixeira|trash|rascunho|draft|wireframe|bench|refer[eê]nc|inspira|moodboard'
+  && JSON.stringify(emptyFallback.data?.config?.screenTypes) === '["FRAME","GROUP"]'
+  && emptyFallback.data?.configEntries?.every(e => e.source === 'default')
   && !emptyFallback.err.includes('invalid'),
   'empty or whitespace env values fall back to defaults without invalid warning',
 );
 
-const emptyEnvFile = path.join(tmp, 'empty-values.env');
-fs.writeFileSync(emptyEnvFile, 'FIG_BRIDGE_OUT=\nFIG_BRIDGE_SNAPSHOT_SCALE="  "\nFIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE=\nFIG_BRIDGE_SKIP_PAGES=^$\n');
-const envWithoutMin = { ...env, FIG_BRIDGE_ENV: emptyEnvFile };
-delete envWithoutMin.FIG_BRIDGE_OUT;
-delete envWithoutMin.FIG_BRIDGE_COMPONENT_SCREEN_MIN_SIZE;
-const fileFallback = await new Promise(res => {
-  const c = spawn(
-    'node',
-    ['--input-type=module', '-e', `const { config } = await import(${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}); console.log(JSON.stringify({ out: config.out, scale: config.snapshotScale, minSize: config.componentScreenMinSize, skip: config.skipPages }))`],
-    { env: envWithoutMin, cwd: proj },
-  );
-  let out = '', err = '';
-  c.stdout.on('data', d => out += d);
-  c.stderr.on('data', d => err += d);
-  c.on('close', code => res({ code, out, err }));
+const fakeUserHome = path.join(tmp, 'fake-user-home');
+const expectedDefaultHome = path.join(fakeUserHome, '.fig-bridge');
+const emptyPathsRes = await loadCfg({
+  HOME: fakeUserHome,
+  USERPROFILE: fakeUserHome,
+  FIG_BRIDGE_HOME: '',
+  FIG_BRIDGE_ENV: '  ',
+  FIG_BRIDGE_CONFIG: '',
 });
-let fileParsed = null;
-try { fileParsed = JSON.parse(fileFallback.out); } catch {}
 ok(
-  fileFallback.code === 0
-  && Boolean(fileParsed?.out?.endsWith('figma-exports'))
-  && fileParsed?.scale === 2
-  && fileParsed?.minSize === 320
-  && fileParsed?.skip === '^$'
-  && !fileFallback.err.includes('invalid'),
-  'empty values in .env fall back to defaults while ^$ overrides skipPages',
+  emptyPathsRes.code === 0
+  && emptyPathsRes.err === ''
+  && emptyPathsRes.data?.configPaths?.home === expectedDefaultHome
+  && emptyPathsRes.data?.configPaths?.envFile === path.join(expectedDefaultHome, '.env')
+  && emptyPathsRes.data?.configPaths?.configFile === path.join(expectedDefaultHome, 'config.json'),
+  'empty FIG_BRIDGE_HOME, FIG_BRIDGE_ENV, and FIG_BRIDGE_CONFIG fall back to default home paths',
 );
 
-const commentEnvFile = path.join(tmp, 'comments.env');
-fs.writeFileSync(commentEnvFile, 'FIG_BRIDGE_PORT=4123 # inline port comment\nFIG_BRIDGE_SKIP_PAGES="a # b" # trailing comment\nFIG_BRIDGE_SNAPSHOT_SCALE=0.5 # half scale\nFIG_BRIDGE_PREVIEW_MAX=0 # disable preview\n');
-const envForComment = { ...env, FIG_BRIDGE_ENV: commentEnvFile };
-delete envForComment.FIG_BRIDGE_PORT;
-const commentCfg = await new Promise(res => {
-  const c = spawn(
-    'node',
-    ['--input-type=module', '-e', `const { config } = await import(${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}); console.log(JSON.stringify({ port: config.port, skip: config.skipPages, scale: config.snapshotScale, previewMax: config.previewMax }))`],
-    { env: envForComment, cwd: proj },
-  );
-  let out = '', err = '';
-  c.stdout.on('data', d => out += d);
-  c.stderr.on('data', d => err += d);
-  c.on('close', code => res({ code, out, err }));
-});
-let commentParsed = null;
-try { commentParsed = JSON.parse(commentCfg.out); } catch {}
+const customCfgFile = path.join(tmp, 'custom-config.json');
+fs.writeFileSync(customCfgFile, JSON.stringify({
+  port: 4123,
+  host: 'localhost',
+  out: 'custom-exports',
+  timeoutMs: 60000,
+  maxText: 5000,
+  previewMax: 0,
+  dedupe: false,
+  restCacheHours: 12,
+  snapshot: {
+    scale: 0.5,
+    cssDepth: 2,
+    limit: 10,
+    screenTypes: ['frame', 'component'],
+    componentMinSize: 0,
+    skipPages: '^$',
+    pluginWaitSec: 30,
+  },
+  open: {
+    app: '/usr/bin/figma',
+    args: ['--ignore-gpu-blocklist', '--ozone-platform=wayland'],
+    timeoutSec: 45,
+  },
+}));
+const jsonCfgRes = await loadCfg({ FIG_BRIDGE_CONFIG: customCfgFile });
+const jc = jsonCfgRes.data?.config;
 ok(
-  commentCfg.code === 0
-  && commentParsed?.port === 4123
-  && commentParsed?.skip === 'a # b'
-  && commentParsed?.scale === 0.5
-  && commentParsed?.previewMax === 0
-  && !commentCfg.err.includes('invalid'),
-  '.env strips unquoted inline comments, preserves # inside quotes, and accepts valid boundary values',
+  jsonCfgRes.code === 0
+  && jsonCfgRes.err === ''
+  && jc?.port === 4123
+  && jc?.host === 'localhost'
+  && jc?.out === path.resolve(proj, 'custom-exports')
+  && jc?.timeoutMs === 60000
+  && jc?.maxText === 5000
+  && jc?.previewMax === 0
+  && jc?.dedupe === false
+  && jc?.restCacheHours === 12
+  && jc?.snapshotScale === 0.5
+  && jc?.snapshotCssDepth === 2
+  && jc?.snapshotLimit === 10
+  && JSON.stringify(jc?.screenTypes) === '["FRAME","COMPONENT"]'
+  && jc?.componentScreenMinSize === 0
+  && jc?.skipPages === '^$'
+  && jc?.pluginWaitSec === 30
+  && jc?.figmaApp === '/usr/bin/figma'
+  && JSON.stringify(jc?.figmaArgs) === '["--ignore-gpu-blocklist","--ozone-platform=wayland"]'
+  && jc?.openTimeoutSec === 45,
+  'config.json loads nested keys, arrays, booleans, boundary values, and relative out without warnings',
 );
 
-const badNumsCfg = await new Promise(res => {
-  const c = spawn(
-    'node',
-    ['--input-type=module', '-e', `const { config } = await import(${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)}); console.log(JSON.stringify({ port: config.port, timeoutMs: config.timeoutMs, scale: config.snapshotScale, previewMax: config.previewMax, cssDepth: config.snapshotCssDepth, limit: config.snapshotLimit }))`],
-    {
-      env: { ...env, FIG_BRIDGE_PORT: '99999', FIG_BRIDGE_TIMEOUT_MS: '0', FIG_BRIDGE_SNAPSHOT_SCALE: '-1', FIG_BRIDGE_PREVIEW_MAX: '-5', FIG_BRIDGE_SNAPSHOT_CSS_DEPTH: '1.5', FIG_BRIDGE_SNAPSHOT_LIMIT: '-2' },
-      cwd: proj,
-    },
-  );
-  let out = '', err = '';
-  c.stdout.on('data', d => out += d);
-  c.stderr.on('data', d => err += d);
-  c.on('close', code => res({ code, out, err }));
+const stringListCfgFile = path.join(tmp, 'string-lists.json');
+fs.writeFileSync(stringListCfgFile, JSON.stringify({
+  snapshot: { screenTypes: 'frame, instance' },
+  open: { args: '--foo --bar' },
+}));
+const strListRes = await loadCfg({ FIG_BRIDGE_CONFIG: stringListCfgFile });
+ok(
+  strListRes.code === 0
+  && strListRes.err === ''
+  && JSON.stringify(strListRes.data?.config?.screenTypes) === '["FRAME","INSTANCE"]'
+  && JSON.stringify(strListRes.data?.config?.figmaArgs) === '["--foo","--bar"]',
+  'config.json accepts comma string for snapshot.screenTypes and space string for open.args',
+);
+
+const overrideRes = await loadCfg({
+  FIG_BRIDGE_CONFIG: customCfgFile,
+  FIG_BRIDGE_PORT: '4567',
+  FIG_BRIDGE_SNAPSHOT_SCALE: '',
+  FIG_BRIDGE_DEDUPE: '1',
+  FIG_BRIDGE_FIGMA_ARGS: '  ',
 });
-let badNumsParsed = null;
-try { badNumsParsed = JSON.parse(badNumsCfg.out); } catch {}
+ok(
+  overrideRes.code === 0
+  && overrideRes.err === ''
+  && overrideRes.data?.config?.port === 4567
+  && overrideRes.data?.config?.snapshotScale === 0.5
+  && overrideRes.data?.config?.dedupe === true
+  && JSON.stringify(overrideRes.data?.config?.figmaArgs) === '["--ignore-gpu-blocklist","--ozone-platform=wayland"]',
+  'env vars override config.json while empty env vars leave config.json values intact',
+);
+
+const secretsAndIgnoredEnv = path.join(tmp, 'secrets-and-ignored.env');
+fs.writeFileSync(secretsAndIgnoredEnv, 'FIG_BRIDGE_SECRET="sec#1" # inline comment\nFIGMA_TOKEN=tok-123 # comment\nFIG_BRIDGE_PORT=4999\nFIG_BRIDGE_OUT=./ignored\nCI_MARKER=keep\n');
+const envIgnoreRes = await loadCfg({ FIG_BRIDGE_ENV: secretsAndIgnoredEnv });
+const warnLines = envIgnoreRes.err.trim().split(/\r?\n/).filter(Boolean);
+ok(
+  envIgnoreRes.code === 0
+  && envIgnoreRes.data?.config?.secret === 'sec#1'
+  && envIgnoreRes.data?.config?.figmaToken === 'tok-123'
+  && envIgnoreRes.data?.config?.port === 3790
+  && envIgnoreRes.data?.config?.out?.endsWith('figma-exports')
+  && warnLines.length === 1
+  && warnLines[0].includes('FIG_BRIDGE_PORT')
+  && warnLines[0].includes('FIG_BRIDGE_OUT')
+  && warnLines[0].includes('config.json')
+  && warnLines[0].includes('docs/configuration.md')
+  && !warnLines[0].includes('CI_MARKER'),
+  '.env reads secrets (stripping inline comments) and ignores non-secret FIG_BRIDGE_* keys with one warning',
+);
+
+const badJsonFile = path.join(tmp, 'invalid.json');
+fs.writeFileSync(badJsonFile, '{not valid json');
+const badJsonCfg = await loadCfg({ FIG_BRIDGE_CONFIG: badJsonFile });
+const portBadJson = await freePort();
+const badJsonMcp = mcp('BADJSON', { FIG_BRIDGE_CONFIG: badJsonFile, FIG_BRIDGE_PORT: String(portBadJson), FIG_BRIDGE_SECRET: '' });
+let badJsonStderr = '';
+badJsonMcp.p.stderr.on('data', d => { badJsonStderr += d; });
+const badJsonInit = await badJsonMcp.req('initialize', {});
+const badJsonStatus = await badJsonMcp.tool('status');
+const badJsonExit = new Promise(resolve => badJsonMcp.p.once('close', code => resolve(code)));
+badJsonMcp.p.stdin.end();
+const badJsonCode = await badJsonExit;
+ok(
+  badJsonCfg.code === 0
+  && badJsonCfg.data?.config?.port === 3790
+  && badJsonCfg.err.trim().split(/\r?\n/).filter(Boolean).length === 1
+  && badJsonInit?.result?.serverInfo?.name === 'fig-bridge'
+  && badJsonMcp.txt(badJsonStatus).includes('role: error')
+  && badJsonStderr.includes('invalid JSON')
+  && badJsonCode === 0,
+  'invalid JSON config warns once, falls back to defaults, and MCP server answers initialize',
+);
+
+const arrayRootFile = path.join(tmp, 'array-root.json');
+fs.writeFileSync(arrayRootFile, '[1, 2, 3]');
+const arrayRootRes = await loadCfg({ FIG_BRIDGE_CONFIG: arrayRootFile });
+ok(
+  arrayRootRes.code === 0
+  && arrayRootRes.data?.config?.port === 3790
+  && arrayRootRes.err.trim().split(/\r?\n/).filter(Boolean).length === 1
+  && arrayRootRes.err.includes('JSON object'),
+  'non-object root in config.json warns once and uses defaults',
+);
+
+const unknownKeyFile = path.join(tmp, 'unknown-keys.json');
+fs.writeFileSync(unknownKeyFile, JSON.stringify({
+  extraKey: 1,
+  snapshot: { extraSnap: 2, scale: 1 },
+  open: { extraOpen: 3 },
+}));
+const unknownRes = await loadCfg({ FIG_BRIDGE_CONFIG: unknownKeyFile });
+const unknownWarns = unknownRes.err.trim().split(/\r?\n/).filter(Boolean);
+ok(
+  unknownRes.code === 0
+  && unknownRes.data?.config?.snapshotScale === 1
+  && unknownWarns.length === 1
+  && unknownWarns[0].includes('extraKey')
+  && unknownWarns[0].includes('snapshot.extraSnap')
+  && unknownWarns[0].includes('open.extraOpen'),
+  'unknown keys in config.json produce one warning naming them while keeping valid settings',
+);
+
+const invalidValsFile = path.join(tmp, 'invalid-values.json');
+fs.writeFileSync(invalidValsFile, JSON.stringify({
+  port: 99999,
+  host: '0.0.0.0',
+  out: '',
+  timeoutMs: 0,
+  maxText: -1,
+  previewMax: -5,
+  dedupe: 'nope',
+  restCacheHours: -2,
+  snapshot: {
+    scale: -1,
+    cssDepth: 1.5,
+    limit: -2,
+    screenTypes: [],
+    componentMinSize: -1,
+    skipPages: '[',
+    pluginWaitSec: 0,
+  },
+  open: {
+    app: '',
+    args: [123],
+    timeoutSec: 0,
+  },
+}));
+const badJsonVals = await loadCfg({ FIG_BRIDGE_CONFIG: invalidValsFile });
+const bjv = badJsonVals.data?.config;
+ok(
+  badJsonVals.code === 0
+  && bjv?.port === 3790
+  && bjv?.host === '127.0.0.1'
+  && Boolean(bjv?.out?.endsWith('figma-exports'))
+  && bjv?.timeoutMs === 120_000
+  && bjv?.maxText === 20_000
+  && bjv?.previewMax === 1200
+  && bjv?.dedupe === true
+  && bjv?.restCacheHours === 24
+  && bjv?.snapshotScale === 2
+  && bjv?.snapshotCssDepth === 4
+  && bjv?.snapshotLimit === 40
+  && JSON.stringify(bjv?.screenTypes) === '["FRAME","GROUP"]'
+  && bjv?.componentScreenMinSize === 320
+  && bjv?.skipPages === 'capa|cover|thumbnail|descartad|discard|archiv|deprecat|lixeira|trash|rascunho|draft|wireframe|bench|refer[eê]nc|inspira|moodboard'
+  && bjv?.pluginWaitSec === 120
+  && bjv?.figmaApp === 'figma-linux-next'
+  && JSON.stringify(bjv?.figmaArgs) === '[]'
+  && bjv?.openTimeoutSec === 90
+  && badJsonVals.err.includes('invalid port=99999')
+  && badJsonVals.err.includes('non-loopback host="0.0.0.0"')
+  && badJsonVals.err.includes('invalid dedupe="nope"')
+  && badJsonVals.err.includes('invalid snapshot.cssDepth=1.5')
+  && badJsonVals.err.includes('invalid snapshot.skipPages="["')
+  && badJsonVals.err.includes('invalid open.args=[123]'),
+  'invalid config.json values warn and fall back to defaults',
+);
+
+const badNumsCfg = await loadCfg({
+  FIG_BRIDGE_PORT: '99999',
+  FIG_BRIDGE_TIMEOUT_MS: '0',
+  FIG_BRIDGE_SNAPSHOT_SCALE: '-1',
+  FIG_BRIDGE_PREVIEW_MAX: '-5',
+  FIG_BRIDGE_SNAPSHOT_CSS_DEPTH: '1.5',
+  FIG_BRIDGE_SNAPSHOT_LIMIT: '-2',
+});
 ok(
   badNumsCfg.code === 0
-  && badNumsParsed?.port === 3790
-  && badNumsParsed?.timeoutMs === 120_000
-  && badNumsParsed?.scale === 2
-  && badNumsParsed?.previewMax === 1200
-  && badNumsParsed?.cssDepth === 4
-  && badNumsParsed?.limit === 40
+  && badNumsCfg.data?.config?.port === 3790
+  && badNumsCfg.data?.config?.timeoutMs === 120_000
+  && badNumsCfg.data?.config?.snapshotScale === 2
+  && badNumsCfg.data?.config?.previewMax === 1200
+  && badNumsCfg.data?.config?.snapshotCssDepth === 4
+  && badNumsCfg.data?.config?.snapshotLimit === 40
   && badNumsCfg.err.includes('invalid FIG_BRIDGE_PORT="99999"')
   && badNumsCfg.err.includes('invalid FIG_BRIDGE_SNAPSHOT_CSS_DEPTH="1.5"'),
-  'out-of-range numeric config values warn and fall back to defaults',
+  'out-of-range numeric env values warn and fall back to defaults',
 );
 
 const badPortMcp = mcp('BADPORT', { FIG_BRIDGE_PORT: '99999', FIG_BRIDGE_SECRET: '' });
@@ -616,16 +786,74 @@ ok(
   'FIG_BRIDGE_PORT=99999 warns and falls back without crashing MCP server, and stdin close exits cleanly',
 );
 
-const configSrc = fs.readFileSync(path.join(root, 'server/config.mjs'), 'utf8');
-const envExample = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
-const configKeys = [...configSrc.matchAll(/(?:get|num)\('([A-Z_]+)'/g)].map(m => m[1]);
-const missingEnvKeys = configKeys.filter(k => !new RegExp(`^#?\\s*${k}=`, 'm').test(envExample));
+const cliCfgHome = path.join(tmp, 'cli-config-home');
+fs.mkdirSync(cliCfgHome, { recursive: true });
+const cliCfgFile = path.join(cliCfgHome, 'config.json');
+const cliEnvFile = path.join(cliCfgHome, '.env');
+const secretMarker = 'super-secret-value-xyz';
+const tokenMarker = 'figd_secret_token_abc';
+fs.writeFileSync(cliCfgFile, JSON.stringify({ port: 4123, snapshot: { scale: 1 } }));
+fs.writeFileSync(cliEnvFile, `FIG_BRIDGE_SECRET=${secretMarker}\nFIGMA_TOKEN=${tokenMarker}\n`);
+const cliConfigRun = await new Promise(res => {
+  const c = spawn('node', [path.join(root, 'server/cli.mjs'), 'config'], {
+    env: cleanCfgEnv({ FIG_BRIDGE_HOME: cliCfgHome, FIG_BRIDGE_TIMEOUT_MS: '5000' }),
+    cwd: proj,
+  });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
 ok(
-  configKeys.length > 0
-  && missingEnvKeys.length === 0
+  cliConfigRun.code === 0
+  && cliConfigRun.out.includes(cliCfgFile)
+  && cliConfigRun.out.includes(cliEnvFile)
+  && cliConfigRun.out.includes('port = 4123  (config.json)')
+  && cliConfigRun.out.includes('snapshot.scale = 1  (config.json)')
+  && cliConfigRun.out.includes('timeoutMs = 5000  (env)')
+  && cliConfigRun.out.includes('host = 127.0.0.1  (default)')
+  && cliConfigRun.out.includes('FIG_BRIDGE_SECRET = set  (.env)')
+  && cliConfigRun.out.includes('FIGMA_TOKEN = set  (.env)')
+  && !cliConfigRun.out.includes(secretMarker)
+  && !cliConfigRun.out.includes(tokenMarker),
+  'cli.mjs config prints paths, values with sources, and masks secrets from .env',
+);
+
+const cliConfigEnvSecret = await new Promise(res => {
+  const c = spawn('node', [path.join(root, 'server/cli.mjs'), 'config'], {
+    env: cleanCfgEnv({ FIG_BRIDGE_SECRET: secretMarker }),
+    cwd: proj,
+  });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+ok(
+  cliConfigEnvSecret.code === 0
+  && cliConfigEnvSecret.out.includes('FIG_BRIDGE_SECRET = set  (env)')
+  && cliConfigEnvSecret.out.includes('FIGMA_TOKEN = not set  (default)')
+  && !cliConfigEnvSecret.out.includes(secretMarker)
+  && cliHelp.out.includes('node cli.mjs config'),
+  'cli.mjs config masks env secret, reports unset token, and appears in usage',
+);
+
+const envExample = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
+const envExampleKeys = [...envExample.matchAll(/^#?\s*([A-Z0-9_]+)=/gm)].map(m => m[1]);
+const cfgDoc = fs.readFileSync(path.join(root, 'docs/configuration.md'), 'utf8');
+const defaultEntries = jsonCfgRes.data?.configEntries || [];
+const missingDocEntries = defaultEntries.filter(e => !cfgDoc.includes(e.key) || !cfgDoc.includes(e.envKey));
+ok(
+  envExampleKeys.length === 2
+  && envExampleKeys.includes('FIG_BRIDGE_SECRET')
+  && envExampleKeys.includes('FIGMA_TOKEN')
+  && envExample.includes('config.json')
+  && envExample.includes('docs/configuration.md')
   && !/^\s*(?:export\s+)?FIG_BRIDGE_SECRET=.*[^\s"']/m.test(envExample)
-  && /^FIGMA_TOKEN=$/m.test(envExample),
-  `.env.example covers all config keys (${configKeys.length}) and preserves installer patterns`,
+  && /^FIGMA_TOKEN=$/m.test(envExample)
+  && defaultEntries.length === 20
+  && missingDocEntries.length === 0,
+  '.env.example keeps only secrets and docs/configuration.md covers all 20 config entries',
 );
 
 const urlTests = await new Promise(res => {

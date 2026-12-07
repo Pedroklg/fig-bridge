@@ -71,7 +71,7 @@ On macOS, the same `install.sh` should work with Figma Desktop (not tested in CI
 ## What the installer does
 
 1. Copies `server/` and `tools/` to `~/.fig-bridge`.
-2. Creates `~/.fig-bridge/.env` from [.env.example](../.env.example) if missing, keeping any existing `.env`.
+2. Creates `~/.fig-bridge/.env` from [.env.example](../.env.example) and `~/.fig-bridge/config.json` (`{}`) if missing, keeping any existing files.
 3. Generates a per-install shared secret (`FIG_BRIDGE_SECRET`) in `.env` if unset.
 4. Builds the plugin in `~/.fig-bridge/plugin/` with the configured port and secret.
 5. Installs the two skills into `~/.claude/skills/`:
@@ -86,18 +86,21 @@ Claude Code ──stdio (MCP)──> server/index.mjs ──HTTP on 127.0.0.1:37
                               (a second Claude Code session becomes a follower and uses the same server)
 ```
 
-The server is plain Node.js with no runtime dependencies. The plugin polls the server over HTTP (long-poll) on the local machine; the port comes from the configuration (default `3790`). Outputs go to `figma-exports/` in the folder where Claude Code was opened (configurable via `FIG_BRIDGE_OUT`).
+The server is plain Node.js with no runtime dependencies. The plugin polls the server over HTTP (long-poll) on the local machine; the port comes from [configuration](configuration.md) (default `3790`). Outputs go to `figma-exports/` in the folder where Claude Code was opened (configurable via `"out"` in `config.json` or `FIG_BRIDGE_OUT`).
 
-## Custom paths (`FIG_BRIDGE_HOME` and `FIG_BRIDGE_ENV`)
+## Custom paths (`FIG_BRIDGE_HOME`, `FIG_BRIDGE_CONFIG`, and `FIG_BRIDGE_ENV`)
 
-Because these two variables locate the installation and `.env` file themselves, set them in your shell or MCP environment rather than inside `.env`:
+Because these variables locate the installation and config files themselves, set them in your shell or MCP environment rather than inside `config.json` or `.env`:
 
 - `FIG_BRIDGE_HOME` (default `~/.fig-bridge`): overrides the install directory used by the installers, server, and CLI.
+- `FIG_BRIDGE_CONFIG` (default `$FIG_BRIDGE_HOME/config.json`): overrides the `config.json` path read by the server and CLI at runtime.
 - `FIG_BRIDGE_ENV` (default `$FIG_BRIDGE_HOME/.env`): overrides the `.env` file path read by the server and CLI at runtime.
+
+See [configuration](configuration.md) for all settings and defaults.
 
 ## Update and uninstall
 
-- **Update:** `git pull`, then run the installer again. `.env` is kept. Close and reopen the plugin in Figma to load the new code (or re-import the manifest if `FIG_BRIDGE_PORT` changed).
+- **Update:** `git pull`, then run the installer again. Both `.env` and `config.json` are kept. Close and reopen the plugin in Figma to load the new code (or re-import the manifest if `"port"` changed).
 - **Uninstall:**
 
   ```bash

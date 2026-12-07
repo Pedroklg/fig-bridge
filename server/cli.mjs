@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import { parseArgs } from 'node:util';
-import { config } from './config.mjs';
+import { config, configEntries, configPaths } from './config.mjs';
 import { assertOpenSupported, openFigmaFile, parseOpenUrl } from './figma-app.mjs';
 import { Hub } from './hub.mjs';
 import { parseSnapshotOpts, snapshot, snapshotSummary } from './snapshot.mjs';
@@ -9,6 +10,7 @@ import { waitForPlugin } from './wait.mjs';
 const USAGE = `usage:
   node cli.mjs snapshot [options]
   node cli.mjs open <url> [--restart] [--dev-mode] [--snapshot] [snapshot options…]
+  node cli.mjs config
 
 Open options (Linux + figma-linux-next):
   --restart          restart figma-linux-next with remote debugging if already running without it
@@ -27,7 +29,7 @@ Snapshot options:
   --types <a,b>      node types treated as screens (default: ${config.screenTypes.join(',')})
   -h, --help         show this help
 
-Defaults come from ~/.fig-bridge/.env (or environment variables).
+Defaults come from ~/.fig-bridge/config.json (or environment variables); secrets live in ~/.fig-bridge/.env.
 Writes to ./.figma/<file>/ in the current folder. Requires the fig-bridge plugin open in Figma.`;
 
 const SNAPSHOT_OPTIONS = {
@@ -113,15 +115,21 @@ if (cmd === '--help' || cmd === '-h') {
   console.log(USAGE);
   process.exit(0);
 }
-if (cmd !== 'snapshot' && cmd !== 'open') {
+if (cmd !== 'snapshot' && cmd !== 'open' && cmd !== 'config') {
   console.error(`error: unknown command: ${cmd}`);
   console.log(USAGE);
   process.exit(1);
 }
 
+const SUBCOMMAND_OPTIONS = {
+  snapshot: SNAPSHOT_OPTIONS,
+  open: OPEN_OPTIONS,
+  config: { help: { type: 'boolean', short: 'h' } },
+};
+
 let parsedArgs;
 try {
-  parsedArgs = parseSubcommand(argv.slice(1), cmd === 'open' ? OPEN_OPTIONS : SNAPSHOT_OPTIONS, cmd === 'open');
+  parsedArgs = parseSubcommand(argv.slice(1), SUBCOMMAND_OPTIONS[cmd], cmd === 'open');
 } catch (e) {
   console.error(`error: ${e.message}`);
   process.exit(1);
@@ -130,6 +138,18 @@ try {
 const { values, positionals } = parsedArgs;
 if (values.help) {
   console.log(USAGE);
+  process.exit(0);
+}
+
+if (cmd === 'config') {
+  const exists = p => (fs.existsSync(p) ? 'found' : 'not found');
+  console.log(`home: ${configPaths.home}`);
+  console.log(`config: ${configPaths.configFile} (${exists(configPaths.configFile)})`);
+  console.log(`env: ${configPaths.envFile} (${exists(configPaths.envFile)})`);
+  for (const e of configEntries) {
+    const val = e.secret ? e.value : Array.isArray(e.value) ? JSON.stringify(e.value) : String(e.value);
+    console.log(`${e.key} = ${val}  (${e.source})`);
+  }
   process.exit(0);
 }
 

@@ -4,7 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- `config` CLI subcommand (`node cli.mjs config`) to print active settings, their sources (`env`, `config.json`, `.env`, or `default`), and config file paths while masking secret values.
+
 ### Changed
+- Preferences moved from `.env` to `~/.fig-bridge/config.json` (`FIG_BRIDGE_CONFIG` overrides the path); `.env` now only holds secrets (`FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`). Other `FIG_BRIDGE_*` keys in `.env` are now ignored with a warning, so users with custom settings must move them to `config.json` (see [docs/configuration.md](docs/configuration.md)).
 - The skills tell the agent to use `open_file` on Linux with `figma-linux-next` when no file is connected and the user gave a Figma link.
 - `SECURITY.md` explains how to report a vulnerability privately.
 

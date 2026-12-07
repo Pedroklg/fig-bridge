@@ -42,6 +42,9 @@ if (-not (Select-String -Path $EnvFile -Pattern '^\s*(?:export\s+)?FIG_BRIDGE_SE
 }
 icacls $EnvFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
 
+$ConfigFile = Join-Path $Dest 'config.json'
+if (-not (Test-Path $ConfigFile)) { [IO.File]::WriteAllText($ConfigFile, "{}`n", $Utf8) }
+
 $pluginDest = Join-Path $Dest 'plugin'
 if (Test-Path $pluginDest) { Remove-Item -Recurse -Force $pluginDest }
 $prevHome = $env:FIG_BRIDGE_HOME
@@ -84,4 +87,4 @@ if (Get-Command claude -ErrorAction SilentlyContinue) {
 Write-Host ''
 Write-Host 'Last step, in Figma Desktop: Plugins > Development > Import plugin from manifest...'
 Write-Host "  $(Join-Path $Dest 'plugin\manifest.json')"
-Write-Host 'If you change FIG_BRIDGE_PORT, run the installer again and re-import the plugin in Figma.'
+Write-Host 'If you change "port" in config.json, run the installer again and re-import the plugin in Figma.'
