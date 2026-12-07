@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, parseScreenTypes, VERSION, log } from './config.mjs';
+import { findRecordedCopy, slug, writeAtomic } from './files.mjs';
 import { treeText, cssText, tokensText } from './format.mjs';
 import { NO_FILE_MSG } from './hub.mjs';
 
 const FORMAT = 3;
 const EMPTY_LOCAL = { collections: [], styles: { color: [], text: [], effect: [] } };
-const slug = s => String(s).normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 50) || 'unnamed';
 const idSlug = id => id.replace(/[^\w]+/g, '-');
 const posixPath = p => String(p || '').replace(/\\/g, '/');
 const fsPath = (base, rel) => path.join(base, ...posixPath(rel).split('/').filter(Boolean));
@@ -31,14 +31,6 @@ function safeRmScreenDir(base, dir) {
   fs.rmSync(target, { recursive: true, force: true });
 }
 
-function writeAtomic(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`);
-  fs.writeFileSync(tmp, data);
-  try { fs.renameSync(tmp, file); }
-  catch (e) { try { fs.rmSync(tmp, { force: true }); } catch {} throw e; }
-}
-
 function normalizeManifest(prev) {
   if (!prev || typeof prev !== 'object') return null;
   for (const s of Object.values(prev.screens || {})) if (s?.dir) s.dir = posixPath(s.dir);
@@ -55,8 +47,9 @@ function ensureGitignore(root) {
   return true;
 }
 
-async function listScreens(hub, { file, pages, skipPattern, screenTypes, componentScreenMinSize }, prev) {
-  const pageIndex = (await hub.call('snapshot_list', { pages, skipPattern, pagesOnly: true }, file)).value;
+async function listScreens(hub, { file, clientId, pages, skipPattern, screenTypes, componentScreenMinSize }, prev) {
+  const callOpts = clientId ? { clientId } : undefined;
+  const pageIndex = (await hub.call('snapshot_list', { pages, skipPattern, pagesOnly: true }, file, callOpts)).value;
   const activePages = pageIndex.filter(p => !p.skipped);
   const all = [];
   const sections = {};
@@ -76,7 +69,7 @@ async function listScreens(hub, { file, pages, skipPattern, screenTypes, compone
     }
 
     log(`listing page ${++listed}/${activePages.length}: ${pageMeta.name}`);
-    const pageRes = (await hub.call('snapshot_list', { pages, skipPattern, screenTypes, componentScreenMinSize, pageIds: [pageMeta.id] }, file)).value;
+    const pageRes = (await hub.call('snapshot_list', { pages, skipPattern, screenTypes, componentScreenMinSize, pageIds: [pageMeta.id] }, file, callOpts)).value;
     const page = pageRes.find(p => p.id === pageMeta.id) || pageRes[0];
     if (!page || page.skipped) continue;
 
@@ -118,7 +111,8 @@ function isScreenUnchanged(old, s, base, scale, cssDepth, json) {
   );
 }
 
-async function buildScreens({ hub, file, base, all, prev, manifest, stats, scale, cssDepth, json, limit, onStep }) {
+async function buildScreens({ hub, file, clientId, base, all, prev, manifest, stats, scale, cssDepth, json, limit, onStep }) {
+  const callOpts = clientId ? { clientId } : undefined;
   const changedSections = new Set();
   let done = 0;
   let aborted = null;
@@ -139,8 +133,8 @@ async function buildScreens({ hub, file, base, all, prev, manifest, stats, scale
     let r, pngBuf;
     try {
       const [metaRes, pngRes] = await Promise.all([
-        hub.call('snapshot_screen', { nodeId: s.id, scale, json, cssDepth }, file),
-        hub.call('export_png_bytes', { nodeId: s.id, scale }, file),
+        hub.call('snapshot_screen', { nodeId: s.id, scale, json, cssDepth }, file, callOpts),
+        hub.call('export_png_bytes', { nodeId: s.id, scale }, file, callOpts),
       ]);
       r = metaRes.value;
       const raw = pngRes.value;
@@ -211,12 +205,13 @@ function prune({ base, prev, manifest, stats, changedSections }) {
   }
 }
 
-async function writeOverviews({ hub, file, base, manifest, changedSections }) {
+async function writeOverviews({ hub, file, clientId, base, manifest, changedSections }) {
+  const callOpts = clientId ? { clientId } : undefined;
   for (const [id, sec] of Object.entries(manifest.sections)) {
     const rel = `${posixPath(sec.dir)}/_overview.png`;
     if (!changedSections.has(id) && fs.existsSync(fsPath(base, rel))) continue;
     try {
-      const raw = (await hub.call('export_section_overview', { nodeId: id, scale: 0.5 }, file)).value;
+      const raw = (await hub.call('export_section_overview', { nodeId: id, scale: 0.5 }, file, callOpts)).value;
       const buf = Buffer.isBuffer(raw) ? raw : raw instanceof Uint8Array ? Buffer.from(raw) : Buffer.from(raw, 'base64');
       write(base, rel, buf);
     } catch (e) {
@@ -226,7 +221,8 @@ async function writeOverviews({ hub, file, base, manifest, changedSections }) {
   }
 }
 
-async function exportIcons({ hub, file, base, manifest, stats }) {
+async function exportIcons({ hub, file, clientId, base, manifest, stats }) {
+  const callOpts = clientId ? { clientId } : undefined;
   const used = new Set(Object.values(manifest.screens).flatMap(s => Object.keys(s.instances || {})));
   const taken = new Set(Object.values(manifest.icons));
   for (const id of used) {
@@ -235,7 +231,7 @@ async function exportIcons({ hub, file, base, manifest, stats }) {
     let name = `icons/${slug(c.set ? `${c.set}-${c.name}` : c.name)}.svg`;
     if (taken.has(name)) name = name.replace(/\.svg$/, `-${idSlug(id)}.svg`);
     try {
-      write(base, name, (await hub.call('export_svg', { nodeId: id, outlineText: true }, file)).value);
+      write(base, name, (await hub.call('export_svg', { nodeId: id, outlineText: true }, file, callOpts)).value);
       manifest.icons[id] = name;
       taken.add(name);
       stats.icons++;
@@ -246,7 +242,8 @@ async function exportIcons({ hub, file, base, manifest, stats }) {
   }
 }
 
-async function writeDocs({ hub, file, base, manifest, stats, icons, aborted, fileName }) {
+async function writeDocs({ hub, file, clientId, base, manifest, stats, icons, aborted, fileName }) {
+  const callOpts = clientId ? { clientId } : undefined;
   const prevTokens = readJson(fsPath(base, 'tokens.json'), null);
   const countUse = key => {
     const m = {};
@@ -259,9 +256,9 @@ async function writeDocs({ hub, file, base, manifest, stats, icons, aborted, fil
   let local = null;
   let used = null;
   if (!aborted) {
-    try { local = (await hub.call('get_tokens', {}, file)).value; }
+    try { local = (await hub.call('get_tokens', {}, file, callOpts)).value; }
     catch (e) { log(`tokens: ${e.message}`); }
-    try { used = (await hub.call('resolve_tokens', { styleIds: Object.keys(styleUse), varIds: Object.keys(varUse) }, file)).value; }
+    try { used = (await hub.call('resolve_tokens', { styleIds: Object.keys(styleUse), varIds: Object.keys(varUse) }, file, callOpts)).value; }
     catch (e) { log(`used tokens: ${e.message}`); }
   }
 
@@ -325,6 +322,9 @@ export function parseSnapshotOpts(opts = {}, { defaultLimit = Infinity } = {}) {
 
   return {
     file: opts.file,
+    clientId: opts.clientId,
+    copiesFile: opts.copiesFile,
+    copyInfo: opts.copyInfo,
     pages: pages?.length ? pages : undefined,
     skipPattern,
     screenTypes: parsedTypes?.length ? parsedTypes : undefined,
@@ -341,19 +341,22 @@ export function parseSnapshotOpts(opts = {}, { defaultLimit = Infinity } = {}) {
 }
 
 export async function snapshot(hub, opts = {}) {
-  const { file, pages, skipPattern, screenTypes, componentScreenMinSize, force, scale, json, icons, cssDepth, overview, limit, root } = parseSnapshotOpts(opts);
+  const { file, clientId, copiesFile, copyInfo, pages, skipPattern, screenTypes, componentScreenMinSize, force, scale, json, icons, cssDepth, overview, limit, root } = parseSnapshotOpts(opts);
   const started = Date.now();
-  const info = await hub.call('info', {}, file);
-  const fileName = info.value.file;
+  const info = await hub.call('info', {}, file, clientId ? { clientId } : undefined);
+  const rawFileName = info.value.file;
+  const copyMatch = copyInfo || findRecordedCopy(rawFileName, info.client?.fileKey || '', copiesFile);
+  const fileName = (copyMatch?.originalName || '').trim() || rawFileName;
   const base = path.join(root, '.figma', slug(fileName));
   const manifestFile = path.join(base, 'manifest.json');
   const prev = force ? null : normalizeManifest(readJson(manifestFile, null));
-  const { all, sections, carriedScreens, skippedPages } = await listScreens(hub, { file, pages, skipPattern, screenTypes, componentScreenMinSize }, prev);
+  const { all, sections, carriedScreens, skippedPages } = await listScreens(hub, { file, clientId, pages, skipPattern, screenTypes, componentScreenMinSize }, prev);
 
   if (force) fs.rmSync(path.join(base, 'screens'), { recursive: true, force: true });
 
   const manifest = {
     tool: `fig-bridge ${VERSION}`, file: fileName, fileKey: info.client?.fileKey || prev?.fileKey || null,
+    originalKey: copyMatch?.originalKey || null, originalUrl: copyMatch?.originalUrl || null,
     createdAt: prev?.createdAt || new Date().toISOString(), updatedAt: null, scale, json,
     skippedPages, errors: [], sections, screens: { ...carriedScreens },
     icons: icons ? { ...(prev?.icons || {}) } : {}, components: { ...(prev?.components || {}) },
@@ -374,13 +377,13 @@ export async function snapshot(hub, opts = {}) {
   };
 
   try {
-    const { changedSections, aborted } = await buildScreens({ hub, file, base, all, prev, manifest, stats, scale, cssDepth, json, limit, onStep });
+    const { changedSections, aborted } = await buildScreens({ hub, file, clientId, base, all, prev, manifest, stats, scale, cssDepth, json, limit, onStep });
     prune({ base, prev, manifest, stats, changedSections });
     if (stats.removed) dirty = true;
-    if (!aborted && overview) await writeOverviews({ hub, file, base, manifest, changedSections });
+    if (!aborted && overview) await writeOverviews({ hub, file, clientId, base, manifest, changedSections });
     if (!icons) fs.rmSync(path.join(base, 'icons'), { recursive: true, force: true });
-    else if (!aborted) { await exportIcons({ hub, file, base, manifest, stats }); if (stats.icons) dirty = true; }
-    await writeDocs({ hub, file, base, manifest, stats, icons, aborted, fileName });
+    else if (!aborted) { await exportIcons({ hub, file, clientId, base, manifest, stats }); if (stats.icons) dirty = true; }
+    await writeDocs({ hub, file, clientId, base, manifest, stats, icons, aborted, fileName });
     flush(true);
   } finally {
     if (dirty) flush(true);
@@ -499,7 +502,7 @@ function indexDoc(m, st) {
   const out = [
     `# ${m.file}: Figma snapshot`,
     '',
-    `Updated ${new Date(m.updatedAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'} · ${m.tool} · ${st.total} screens · PNG ${m.scale}x${m.fileKey ? ` · fileKey ${m.fileKey}` : ''}`,
+    `Updated ${new Date(m.updatedAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'} · ${m.tool} · ${st.total} screens · PNG ${m.scale}x${m.fileKey ? ` · fileKey ${m.fileKey}` : ''}${m.originalKey ? ` · original ${m.originalKey} (${m.originalUrl})` : ''}`,
     '',
     'How to use: find the screen below and open only its files. `tree.txt` has structure, text, fonts, layout and colors; `css.txt` has Dev Mode CSS; `screen.png` is the visual. See also tokens.md, components.md and flows.md.',
   ];

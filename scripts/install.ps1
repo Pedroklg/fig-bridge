@@ -14,6 +14,15 @@ function Invoke-Native([scriptblock]$Cmd, [switch]$Quiet) {
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) { throw 'Node.js 18+ is required: winget install OpenJS.NodeJS.LTS' }
 if ([int](node -p "process.versions.node.split('.')[0]") -lt 18) { throw 'Node.js 18+ is required' }
 
+$prevHomeCheck = $env:FIG_BRIDGE_HOME
+$env:FIG_BRIDGE_HOME = $Dest
+try {
+  Invoke-Native { node (Join-Path $Src 'scripts\check-running.mjs') } | Out-Null
+} finally {
+  if ($null -eq $prevHomeCheck) { Remove-Item Env:FIG_BRIDGE_HOME -ErrorAction SilentlyContinue }
+  else { $env:FIG_BRIDGE_HOME = $prevHomeCheck }
+}
+
 New-Item -ItemType Directory -Force -Path $Dest, (Join-Path $Dest 'tools') | Out-Null
 $serverDest = Join-Path $Dest 'server'
 if (Test-Path $serverDest) { Remove-Item -Recurse -Force $serverDest }

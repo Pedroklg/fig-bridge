@@ -14,8 +14,9 @@ fig-bridge reads the design through the user's own Figma Desktop, using a local 
 If `.figma/` exists in the repo root, read the local snapshot first (skill `figma-snapshot`) and use these tools only for what is missing or outdated.
 
 1. Run `status`:
-   - **No files:** ask the user to run Plugins → Development → fig-bridge in Figma Desktop. In a view-only file, they must use Dev Mode.
+   - **No files:** ask the user to run Plugins → Development → fig-bridge in Figma Desktop. In a view-only file, they must use Dev Mode (or on Linux, `open_file` can duplicate to drafts when the file owner allows copying).
    - **More than one file:** pass `file` in every call.
+   - **Old leader warning (`leader is v..., this session is v...; close old Claude Code sessions`):** tell the user to close older Claude Code sessions so the current version becomes leader.
    - **Port used by another program:** tell the user to free the port, or set `port` in `~/.fig-bridge/config.json`, run the installer again and re-import the plugin in Figma. A second Claude Code session is not a problem: it becomes a follower automatically.
 2. Find the node:
    - Link with `node-id=12-34`: pass `url` directly.
@@ -68,7 +69,7 @@ If `.figma/` exists in the repo root, read the local snapshot first (skill `figm
 | `get_tokens` | Variables by mode and color, text and effect styles |
 | `get_node_json` | Full REST-format JSON, file only |
 | `snapshot` | Local copy of the file in `.figma/` (see skill `figma-snapshot`) |
-| `open_file` | Linux + `figma-linux-next` only: open a Figma link and start the plugin (ask the user before passing `restart: true`) |
+| `open_file` | Linux + `figma-linux-next` only: open one Figma link per call and start the plugin (ask the user before passing `restart: true`). Auto-duplicates view-only files to drafts only when permitted (`duplicate`, `freshCopy`); for multiple links, call `open_file` once per link |
 | `rest_export_png`, `rest_get_nodes` | Optional; only with `FIGMA_TOKEN`; use the user's token and count against the REST API rate limit |
 
 ## REST tools (optional)

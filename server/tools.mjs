@@ -53,8 +53,9 @@ export function buildTools(hub) {
       inputSchema: schema(),
       run: async () => {
         const s = await hub.status();
+        const note = s.warning || hub.staleLeaderNote?.();
         const files = s.files?.length ? s.files.map(f => `"${f.file}" (page "${f.page}")`).join(', ') : NO_FILE_MSG;
-        return text([`role: ${hub.role}${s.error ? ` (error: ${s.error})` : ''}`, `files: ${files}`, `output: ${config.out}`, `REST: ${restEnabled() ? 'on (token in .env)' : 'off'}`].join('\n'));
+        return text([`role: ${hub.role}${s.error ? ` (error: ${s.error})` : ''}`, note ? `warning: ${note}` : null, `files: ${files}`, `output: ${config.out}`, `REST: ${restEnabled() ? 'on (token in .env)' : 'off'}`].filter(Boolean).join('\n'));
       },
     },
     {
@@ -165,19 +166,31 @@ export function buildTools(hub) {
   if (process.platform === 'linux') {
     tools.push({
       name: 'open_file',
-      description: 'Open a Figma link in figma-linux-next, start the fig-bridge plugin, and wait until it connects. Linux + figma-linux-next only; may restart the app only when restart is true — ask the user before passing restart: true.',
+      description: 'Open one Figma link in figma-linux-next, start the fig-bridge plugin, and wait until it connects. Linux + figma-linux-next only; may restart the app only when restart is true — ask the user before passing restart: true. Automatically duplicates view-only files to drafts only when Figma offers "Duplicate to your drafts" (never bypasses missing permissions). For multiple links, call open_file once per link.',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string', description: 'Figma link (/design/, /file/, or /proto/)' },
           restart: { type: 'boolean', default: false, description: 'Restart figma-linux-next with remote debugging if already running without it (ask the user before passing true)' },
           devMode: { type: 'boolean', default: false, description: 'Switch to Dev Mode (Shift+D) before starting the plugin (for view-only files with a Dev or Full seat)' },
+          duplicate: { enum: ['auto', true, false], default: config.openDuplicate, description: '"auto" (default): duplicate to drafts if view-only and devMode is false; true: always work on a copy; false: never duplicate' },
+          freshCopy: { type: 'boolean', default: false, description: 'Duplicate again and update copies.json instead of reopening an existing recorded copy' },
         },
         required: ['url'],
       },
       run: async a => {
-        const { file, converted } = await openFigmaFile(hub, { url: a.url, restart: !!a.restart, devMode: !!a.devMode });
-        return text(converted ? `connected: ${file} (converted /proto/ link to /design/)` : `connected: ${file}`);
+        const res = await openFigmaFile(hub, {
+          url: a.url,
+          restart: !!a.restart,
+          devMode: !!a.devMode,
+          duplicate: a.duplicate !== undefined ? a.duplicate : config.openDuplicate,
+          freshCopy: !!a.freshCopy,
+        });
+        const lines = [`connected: ${res.file}${res.converted ? ' (converted /proto/ link to /design/)' : ''}`];
+        if (res.duplicated) {
+          lines.push(`copy: ${res.url}${res.reusedCopy && res.copyAge ? ` (created ${res.copyAge}; pass freshCopy: true to duplicate again)` : ''}`);
+        }
+        return text(lines.join('\n'));
       },
     });
   }
@@ -208,6 +221,17 @@ export function buildTools(hub) {
         },
       },
     );
+  }
+  for (const t of tools) {
+    const origRun = t.run;
+    t.run = async a => {
+      try { return await origRun(a); }
+      catch (e) {
+        const note = hub.staleLeaderNote?.();
+        if (note && !String(e?.message || '').includes(note)) e.message = `${e.message} (${note})`;
+        throw e;
+      }
+    };
   }
   return tools;
 }

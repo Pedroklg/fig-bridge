@@ -2,20 +2,23 @@
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { config, configEntries, configPaths } from './config.mjs';
-import { assertOpenSupported, openFigmaFile, parseOpenUrl } from './figma-app.mjs';
+import { assertOpenSupported, groupOpenUrls, openFigmaFile, openFigmaFiles, parseOpenUrl } from './figma-app.mjs';
 import { Hub } from './hub.mjs';
 import { parseSnapshotOpts, snapshot, snapshotSummary } from './snapshot.mjs';
 import { waitForPlugin } from './wait.mjs';
 
 const USAGE = `usage:
   node cli.mjs snapshot [options]
-  node cli.mjs open <url> [--restart] [--dev-mode] [--snapshot] [snapshot options…]
+  node cli.mjs open <url> [url…] [--restart] [--dev-mode] [--duplicate | --no-duplicate] [--fresh-copy] [--snapshot] [snapshot options…]
   node cli.mjs config
 
 Open options (Linux + figma-linux-next):
   --restart          restart figma-linux-next with remote debugging if already running without it
   --dev-mode         switch to Dev Mode (Shift+D) before starting the plugin
-  --snapshot         run snapshot for the opened file once the plugin connects
+  --duplicate        always duplicate to your drafts and open the copy
+  --no-duplicate     never duplicate view-only files
+  --fresh-copy       duplicate again instead of reopening a copy recorded in copies.json
+  --snapshot         run snapshot for each opened file once the plugin connects
 
 Snapshot options:
   --force            rebuild everything from scratch (default: changed only)
@@ -49,6 +52,9 @@ const OPEN_OPTIONS = {
   ...SNAPSHOT_OPTIONS,
   restart: { type: 'boolean' },
   'dev-mode': { type: 'boolean' },
+  duplicate: { type: 'boolean' },
+  'no-duplicate': { type: 'boolean' },
+  'fresh-copy': { type: 'boolean' },
   snapshot: { type: 'boolean' },
 };
 
@@ -84,7 +90,7 @@ async function withHub(fn) {
       return;
     }
     await fn(hub);
-    process.exitCode = 0;
+    if (process.exitCode === undefined) process.exitCode = 0;
   } catch (e) {
     console.error(`error: ${e.message}`);
     process.exitCode = 1;
@@ -100,7 +106,7 @@ function makeTicker() {
       if (!waited) { waited = true; process.stderr.write('waiting for the fig-bridge plugin in Figma'); }
       if (i % 5 === 0) process.stderr.write('.');
     },
-    end: ok => { if (waited) process.stderr.write(ok ? ' connected\n' : '\n'); },
+    end: ok => { if (waited) { waited = false; process.stderr.write(ok ? ' connected\n' : '\n'); } },
   };
 }
 
@@ -154,37 +160,106 @@ if (cmd === 'config') {
 }
 
 if (cmd === 'open') {
-  if (positionals.length > 1) {
-    console.error(`error: unexpected argument: ${positionals[1]}`);
-    process.exit(1);
+  let duplicate = config.openDuplicate;
+  for (const t of parsedArgs.tokens) {
+    if (t.kind === 'option' && t.name === 'duplicate') duplicate = true;
+    if (t.kind === 'option' && t.name === 'no-duplicate') duplicate = false;
   }
-  let parsed, snapOpts = null;
-  try {
-    parsed = parseOpenUrl(positionals[0]);
-    assertOpenSupported();
-    if (values.snapshot) snapOpts = toSnapshotOpts(values);
-  } catch (e) {
-    console.error(`error: ${e.message}`);
-    process.exit(1);
-  }
-  if (parsed.converted) console.error(`notice: /proto/ links do not run plugins; opening ${parsed.url}`);
 
-  await withHub(async hub => {
-    const tick = makeTicker();
-    let file;
+  let snapOpts = null;
+  if (positionals.length <= 1) {
+    let parsed;
     try {
-      ({ file } = await openFigmaFile(hub, { url: parsed.url, restart: Boolean(values.restart), devMode: Boolean(values['dev-mode']), onTick: tick.onTick }));
-      tick.end(true);
+      parsed = parseOpenUrl(positionals[0]);
+      assertOpenSupported();
+      if (values.snapshot) snapOpts = toSnapshotOpts(values);
     } catch (e) {
-      tick.end(false);
-      throw e;
+      console.error(`error: ${e.message}`);
+      process.exit(1);
     }
-    console.log(`connected: ${file}`);
-    if (snapOpts) {
-      const r = await snapshot(hub, { ...snapOpts, file: snapOpts.file || file });
-      console.log(snapshotSummary(r));
+    if (parsed.converted) console.error(`notice: /proto/ links do not run plugins; opening ${parsed.url}`);
+
+    await withHub(async hub => {
+      const tick = makeTicker();
+      let res;
+      try {
+        res = await openFigmaFile(hub, {
+          url: parsed.url,
+          restart: Boolean(values.restart),
+          devMode: Boolean(values['dev-mode']),
+          duplicate,
+          freshCopy: Boolean(values['fresh-copy']),
+          onTick: tick.onTick,
+        });
+        tick.end(true);
+      } catch (e) {
+        tick.end(false);
+        throw e;
+      }
+      console.log(`connected: ${res.file}`);
+      if (res.duplicated) {
+        console.log(`copy: ${res.url}${res.reusedCopy && res.copyAge ? ` (created ${res.copyAge})` : ''}`);
+      }
+      if (snapOpts) {
+        const r = await snapshot(hub, {
+          ...snapOpts,
+          file: snapOpts.file || res.file,
+          clientId: snapOpts.file ? undefined : res.clientId,
+        });
+        console.log(snapshotSummary(r));
+      }
+    });
+  } else {
+    let grouped;
+    try {
+      if (values.file) throw new Error('--file cannot be used with multiple URLs');
+      grouped = groupOpenUrls(positionals);
+      if (!grouped.groups.length && grouped.invalid.length) throw new Error(grouped.invalid[0].error);
+      assertOpenSupported();
+      if (values.snapshot) snapOpts = toSnapshotOpts(values);
+    } catch (e) {
+      console.error(`error: ${e.message}`);
+      process.exit(1);
     }
-  });
+    for (const g of grouped.groups) {
+      if (g.primary.converted) console.error(`notice: /proto/ links do not run plugins; opening ${g.primary.url}`);
+    }
+
+    await withHub(async hub => {
+      const tick = makeTicker();
+      const batch = await openFigmaFiles(hub, positionals, {
+        restart: Boolean(values.restart),
+        devMode: Boolean(values['dev-mode']),
+        duplicate,
+        freshCopy: Boolean(values['fresh-copy']),
+        snapshotOpts: snapOpts,
+        runSnapshot: snapshot,
+        onTick: tick.onTick,
+        onResult: item => {
+          tick.end(item.ok);
+          if (item.ok) {
+            console.log(`connected: ${item.file}`);
+            if (item.duplicated) console.log(`copy: ${item.url}${item.reusedCopy && item.copyAge ? ` (created ${item.copyAge})` : ''}`);
+            if (item.snapshot) console.log(snapshotSummary(item.snapshot));
+          } else {
+            console.error(`error (${item.key}): ${item.error}`);
+          }
+        },
+      });
+      console.log('summary:');
+      for (const item of batch.results) {
+        if (item.ok) {
+          const parts = [`ok (${item.file})`];
+          if (item.duplicated) parts.push(`copy: ${item.url}${item.reusedCopy && item.copyAge ? ` (created ${item.copyAge})` : ''}`);
+          if (item.snapshot) parts.push(`snapshot: ${item.snapshot.dir}`);
+          console.log(`- ${item.key}: ${parts.join(' · ')}`);
+        } else {
+          console.log(`- ${item.key}: error (${item.error})`);
+        }
+      }
+      if (!batch.ok) process.exitCode = 1;
+    });
+  }
 } else {
   let snapOpts;
   try { snapOpts = toSnapshotOpts(values); }

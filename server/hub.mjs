@@ -19,8 +19,22 @@ const UNCACHED = new Set([
   'snapshot_screen', 'snapshot_list',
   'export_png', 'export_png_bytes', 'export_batch', 'export_section_overview', 'export_svg', 'get_node_json',
 ]);
-const ALLOWED_HOSTS = new Set([`127.0.0.1:${config.port}`, `localhost:${config.port}`, `[::1]:${config.port}`]);
 export const NO_FILE_MSG = 'no Figma file connected. In Figma Desktop open the file and run Plugins → Development → fig-bridge (keep its window open).';
+
+export function compareVersions(a, b) {
+  const parse = v => {
+    const m = String(v || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+    return m ? { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] || '' } : null;
+  };
+  const pa = parse(a), pb = parse(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i++) {
+    if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] > pb.nums[i] ? 1 : -1;
+  }
+  if (!pa.pre && pb.pre) return 1;
+  if (pa.pre && !pb.pre) return -1;
+  return pa.pre === pb.pre ? 0 : (pa.pre > pb.pre ? 1 : -1);
+}
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -80,6 +94,27 @@ export class Hub {
   seq = 0;
   becameLeaderAt = 0;
   takeoverPromise = null;
+  leaderVersion = null;
+  handoffVersion = null;
+  steppingDown = false;
+  stepDownPromise = null;
+  activeHttp = 0;
+
+  constructor({ version = VERSION, port, host } = {}) {
+    this.version = version;
+    this._port = port;
+    this._host = host;
+  }
+
+  get port() { return this._port ?? config.port; }
+  get host() { return this._host ?? config.host; }
+  get allowedHosts() { return new Set([`127.0.0.1:${this.port}`, `localhost:${this.port}`, `[::1]:${this.port}`]); }
+
+  staleLeaderNote() {
+    if (this.role !== 'follower' || !this.leaderVersion) return null;
+    if (compareVersions(this.version, this.leaderVersion) <= 0) return null;
+    return `leader is v${this.leaderVersion}, this session is v${this.version}; close old Claude Code sessions`;
+  }
 
   async start() {
     if (!config.secret) {
@@ -89,15 +124,20 @@ export class Hub {
       return;
     }
     if (await this.listen()) return;
-    if (await this.leaderAlive()) { this.role = 'follower'; log(`follower: using leader at ${this.base}`); return; }
+    if (await this.leaderAlive()) {
+      this.role = 'follower';
+      const note = this.staleLeaderNote();
+      log(note ? `follower: ${note}` : `follower: using leader at ${this.base}`);
+      return;
+    }
     this.role = 'error';
-    this.error = `port ${config.port} is used by another program. Free it, or set "port" in ~/.fig-bridge/config.json, run the installer again and re-import the plugin.`;
+    this.error = `port ${this.port} is used by another program. Free it, or set "port" in ~/.fig-bridge/config.json, run the installer again and re-import the plugin.`;
     log(this.error);
   }
 
   get base() {
-    const h = config.host.includes(':') ? `[${config.host}]` : config.host;
-    return `http://${h}:${config.port}`;
+    const h = this.host.includes(':') ? `[${this.host}]` : this.host;
+    return `http://${h}:${this.port}`;
   }
 
   listen() {
@@ -110,12 +150,15 @@ export class Hub {
       }));
       server.once('error', () => resolve(false));
       try {
-        server.listen(config.port, config.host, () => {
+        server.listen(this.port, this.host, () => {
           this.server = server;
           this.role = 'leader';
           this.error = null;
+          this.leaderVersion = null;
+          this.handoffVersion = null;
+          this.steppingDown = false;
           this.becameLeaderAt = Date.now();
-          log(`v${VERSION} leader at ${this.base}; outputs in ${config.out}`);
+          log(`v${this.version} leader at ${this.base}; outputs in ${config.out}`);
           resolve(true);
         });
       } catch (e) {
@@ -128,7 +171,10 @@ export class Hub {
   async leaderAlive() {
     try {
       const r = await fetch(`${this.base}/health`, { signal: AbortSignal.timeout(2000) });
-      return (await r.json()).name === 'fig-bridge';
+      const data = await r.json();
+      if (data?.name !== 'fig-bridge') return false;
+      this.leaderVersion = typeof data.version === 'string' ? data.version : null;
+      return true;
     } catch { return false; }
   }
 
@@ -165,16 +211,31 @@ export class Hub {
   }
 
   async status() {
-    if (this.role === 'follower') return (await this.rpc('__status', {})).value;
-    return { role: this.role, error: this.error, files: this.activeClients().map(c => ({ file: c.file, page: c.page, fileKey: c.fileKey || undefined, since: c.firstSeen })) };
+    if (this.role === 'follower') {
+      const res = (await this.rpc('__status', {})).value;
+      const note = this.staleLeaderNote();
+      if (note && !res.warning) return { ...res, warning: note };
+      return res;
+    }
+    return {
+      role: this.role,
+      error: this.error,
+      version: this.version,
+      files: this.activeClients().map(c => ({ id: c.id, file: c.file, page: c.page, fileKey: c.fileKey || undefined, since: c.firstSeen })),
+    };
   }
 
-  async pickClient(file) {
+  async pickClient(file, clientId) {
     let active = this.activeClients();
     if (!active.length && Date.now() - this.becameLeaderAt < 10_000) {
       for (let i = 0; i < 16 && !active.length; i++) { await sleep(500); active = this.activeClients(); }
     }
     if (!active.length) throw new Error(NO_FILE_MSG);
+    if (clientId) {
+      const exact = active.find(c => c.id === clientId);
+      if (exact) return exact;
+      throw new Error(`plugin client "${clientId}" is not connected. Connected: ${active.map(c => `"${c.file}"`).join(', ')}`);
+    }
     if (file) {
       const q = file.toLowerCase();
       const hit = active.filter(c => c.fileKey === file || c.file.toLowerCase() === q);
@@ -190,9 +251,10 @@ export class Hub {
     if (this.role === 'error') throw new Error(this.error);
     const noCache = typeof opts === 'boolean' ? opts : Boolean(opts?.noCache);
     const timeoutMs = Number(opts?.timeoutMs) > 0 ? Number(opts.timeoutMs) : undefined;
-    if (this.role === 'follower') return this.rpc(cmd, args, file, { noCache, timeoutMs });
+    const clientId = opts?.clientId || undefined;
+    if (this.role === 'follower') return this.rpc(cmd, args, file, { noCache, timeoutMs, clientId });
     if (cmd === '__status') return { value: await this.status() };
-    const client = await this.pickClient(file);
+    const client = await this.pickClient(file, clientId);
     if (cmd === '__wait_selection') return { value: await this.waitSelection(client, args.timeoutSec), client };
     if (UNCACHED.has(cmd) || client.v === '-1') return { value: await this.dispatch(client, cmd, args, timeoutMs), client, cached: false };
     const key = `${client.id}|${cmd}|${JSON.stringify(args)}`;
@@ -208,10 +270,11 @@ export class Hub {
   dispatch(client, cmd, args, timeoutMs = config.timeoutMs) {
     return new Promise((resolve, reject) => {
       const id = String(++this.seq);
-      const finish = fn => val => { clearTimeout(timer); client.inflight.delete(id); fn(val); };
+      const finish = fn => val => { clearTimeout(timer); client.inflight.delete(id); fn(val); this.maybeStepDown(); };
       const timer = setTimeout(() => {
         this.pending.delete(id);
         client.inflight.delete(id);
+        this.maybeStepDown();
         reject(new Error(`timed out after ${timeoutMs / 1000}s waiting for plugin (${cmd})`));
       }, timeoutMs);
       this.pending.set(id, { resolve: finish(resolve), reject: finish(reject) });
@@ -229,12 +292,50 @@ export class Hub {
     });
   }
 
+  maybeStepDown() {
+    if (!this.handoffVersion || this.role !== 'leader' || this.steppingDown) return;
+    if (this.activeHttp > 0 || this.pending.size > 0) return;
+    this.stepDown(this.handoffVersion);
+  }
+
+  stepDown(nextVersion) {
+    if (this.role !== 'leader' || this.steppingDown) return;
+    this.steppingDown = true;
+    this.handoffVersion = null;
+    this.role = 'follower';
+    this.leaderVersion = nextVersion || null;
+    const srv = this.server;
+    this.server = null;
+    const clients = [...this.clients.values()];
+    this.clients.clear();
+    this.cache.clear();
+    this.cacheBytes = 0;
+    for (const c of clients) {
+      if (c.waiter) { const w = c.waiter; c.waiter = null; w(); }
+      for (const w of [...c.selWaiters]) { c.selWaiters.delete(w); w(null); }
+    }
+    log(`stepped down for newer follower v${nextVersion}; now follower`);
+    if (srv) {
+      this.stepDownPromise = new Promise(resolve => {
+        srv.close(() => { this.steppingDown = false; this.stepDownPromise = null; resolve(); });
+        srv.closeAllConnections();
+      });
+    } else {
+      this.steppingDown = false;
+    }
+  }
+
   async takeOver() {
     if (this.role === 'leader') return true;
     if (!this.takeoverPromise) {
       this.takeoverPromise = (async () => {
         log('leader did not respond; trying to take over');
-        return this.listen();
+        for (let i = 0; i < 5; i++) {
+          if (await this.listen()) return true;
+          if (await this.leaderAlive()) return false;
+          if (i < 4) await sleep(50);
+        }
+        return false;
       })().finally(() => { this.takeoverPromise = null; });
     }
     return this.takeoverPromise;
@@ -244,12 +345,13 @@ export class Hub {
     if (this.role === 'leader') return this.call(cmd, args, file, opts);
     const noCache = typeof opts === 'boolean' ? opts : Boolean(opts?.noCache);
     const reqTimeoutMs = Number(opts?.timeoutMs) > 0 ? Number(opts.timeoutMs) : undefined;
+    const clientId = opts?.clientId || undefined;
     const timeoutMs = Math.max(reqTimeoutMs || config.timeoutMs, (Number(args?.timeoutSec) || 0) * 1000) + 15_000;
     try {
       const r = await fetch(`${this.base}/rpc`, {
         method: 'POST',
-        headers: { 'X-Fig-Bridge-Secret': config.secret },
-        body: JSON.stringify({ cmd, args, file, noCache, timeoutMs: reqTimeoutMs }),
+        headers: { 'X-Fig-Bridge-Secret': config.secret, 'X-Fig-Bridge-Version': this.version },
+        body: JSON.stringify({ cmd, args, file, clientId, noCache, timeoutMs: reqTimeoutMs }),
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (r.status === 401) throw Object.assign(new Error('unauthorized (401): secret mismatch with leader; run the installer again and restart'), { remote: true });
@@ -258,9 +360,15 @@ export class Hub {
       if (!out.ok) throw Object.assign(new Error(out.error), { remote: true });
       return { value: out.kind === 'bin' ? Buffer.from(out.data, 'base64') : out.data, client: out.client, cached: out.cached };
     } catch (e) {
-      if (!isConnError(e) || retried) throw e;
-      if (await this.takeOver() || this.role === 'leader') return this.call(cmd, args, file, opts);
-      return this.rpc(cmd, args, file, opts, true);
+      if (isConnError(e) && !retried) {
+        if (await this.takeOver() || this.role === 'leader') return this.call(cmd, args, file, opts);
+        return this.rpc(cmd, args, file, opts, true);
+      }
+      const note = this.staleLeaderNote();
+      if (note && !String(e?.message || '').includes(note)) {
+        e.message = `${e.message} (${note})`;
+      }
+      throw e;
     }
   }
 
@@ -288,7 +396,7 @@ export class Hub {
 
   async route(req, res) {
     const host = String(req.headers.host || '').toLowerCase();
-    if (!ALLOWED_HOSTS.has(host)) { res.writeHead(403); return res.end('forbidden'); }
+    if (!this.allowedHosts.has(host)) { res.writeHead(403); return res.end('forbidden'); }
     const origin = req.headers.origin;
     if (origin !== undefined && origin !== 'null') { res.writeHead(403); return res.end('forbidden'); }
 
@@ -296,11 +404,24 @@ export class Hub {
     const json = (code, obj) => { res.writeHead(code, { ...CORS, 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
     if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
 
-    if (url.pathname === '/health') return json(200, { name: 'fig-bridge', version: VERSION });
+    if (url.pathname === '/health') return json(200, { name: 'fig-bridge', version: this.version });
 
     if (!secretMatches(req.headers['x-fig-bridge-secret'], config.secret)) {
       res.writeHead(401, CORS);
       return res.end('unauthorized');
+    }
+
+    if (req.method !== 'GET' || url.pathname !== '/next') {
+      this.activeHttp++;
+      let httpDone = false;
+      const finishHttp = () => {
+        if (httpDone) return;
+        httpDone = true;
+        this.activeHttp--;
+        setImmediate(() => this.maybeStepDown());
+      };
+      res.once('finish', finishHttp);
+      res.once('close', finishHttp);
     }
 
     if (req.method === 'GET' && url.pathname === '/next') {
@@ -362,11 +483,17 @@ export class Hub {
     }
 
     if (req.method === 'POST' && url.pathname === '/rpc') {
-      const { cmd, args, file, noCache, timeoutMs } = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString());
+      const followerVer = String(req.headers['x-fig-bridge-version'] || '').trim();
+      if (followerVer && compareVersions(followerVer, this.version) > 0) {
+        if (!this.handoffVersion || compareVersions(followerVer, this.handoffVersion) > 0) {
+          this.handoffVersion = followerVer;
+        }
+      }
+      const { cmd, args, file, clientId, noCache, timeoutMs } = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString());
       try {
-        const r = await this.call(cmd, args, file, { noCache, timeoutMs });
+        const r = await this.call(cmd, args, file, { noCache, timeoutMs, clientId });
         const bin = Buffer.isBuffer(r.value);
-        return json(200, { ok: true, kind: bin ? 'bin' : 'json', data: bin ? r.value.toString('base64') : r.value, cached: r.cached, client: r.client && { file: r.client.file, page: r.client.page, fileKey: r.client.fileKey } });
+        return json(200, { ok: true, kind: bin ? 'bin' : 'json', data: bin ? r.value.toString('base64') : r.value, cached: r.cached, client: r.client && { id: r.client.id, file: r.client.file, page: r.client.page, fileKey: r.client.fileKey } });
       } catch (e) { return json(200, { ok: false, error: e.message }); }
     }
 
@@ -397,9 +524,11 @@ export class Hub {
       const p = this.pending.get(id);
       if (p) { this.pending.delete(id); p.reject(err); }
     }
+    this.maybeStepDown();
   }
 
   stop() {
+    this.handoffVersion = null;
     for (const c of [...this.clients.values()]) {
       if (c.waiter) {
         const w = c.waiter;

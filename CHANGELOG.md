@@ -6,9 +6,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - `config` CLI subcommand (`node cli.mjs config`) to print active settings, their sources (`env`, `config.json`, `.env`, or `default`), and config file paths while masking secret values.
+- `open.userDataDir` (`FIG_BRIDGE_FIGMA_USER_DATA_DIR`) and auto-detection of `figma-linux-next` user data directories across snap, flatpak, native `$XDG_CONFIG_HOME` / `~/.config`, `--user-data-dir=` in `/proc/<pid>/cmdline`, and recent `DevToolsActivePort` files validated with `GET /json/version`.
+- Automatic duplication of view-only files to drafts in `open` / `open_file` via Quick Actions ("Duplicate to your drafts", respecting owner copy permissions), configurable via `open.duplicate` (`"auto"` default), `--duplicate` / `--no-duplicate`, `--fresh-copy` / `freshCopy`, with `~/.fig-bridge/copies.json` reuse, preserved `node-id`, and snapshot sharing of the original `.figma/<name>/` folder and `INDEX.md` header.
+- CLI `open <url> [url…]` support for multiple links: groups by file key, opens sequentially, continues on errors, prints a per-file summary, exits non-zero if any failed, and targets the connected `clientId` per tab when `--snapshot` runs.
+- Old-leader version detection on followers (`status` and tool errors warn when the leader is older), graceful idle leader hand-off to newer followers via `X-Fig-Bridge-Version`, and pre-install `/health` warning in `install.sh` and `install.ps1`.
 
 ### Changed
 - Preferences moved from `.env` to `~/.fig-bridge/config.json` (`FIG_BRIDGE_CONFIG` overrides the path); `.env` now only holds secrets (`FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`). Other `FIG_BRIDGE_*` keys in `.env` are now ignored with a warning, so users with custom settings must move them to `config.json` (see [docs/configuration.md](docs/configuration.md)).
+- Snap running-process detection now matches `/snap/figma-linux-next/*` executables when `open.app` is the `/snap/bin/figma-linux-next` wrapper (which resolves to `/usr/bin/snap`).
 
 ## [0.6.0] - 2026-12-02
 
