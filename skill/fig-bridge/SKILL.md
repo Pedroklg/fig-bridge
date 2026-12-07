@@ -82,4 +82,5 @@ If the CSS contradicts the PNG (for example, padding larger than a fixed height)
 ## Limitations
 
 - Needs Figma Desktop open with the plugin running in the right file. Figma runs one plugin at a time.
+- On Linux with `figma-linux-next`, if `status` shows no file connected and the user gave a Figma link, call `open_file` with that link instead of asking them to start the plugin by hand.
 - With the plugin open in more than one file, pass `file` in every call.

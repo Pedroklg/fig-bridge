@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- The skills tell the agent to use `open_file` on Linux with `figma-linux-next` when no file is connected and the user gave a Figma link.
+- `SECURITY.md` explains how to report a vulnerability privately.
+
 ## [0.6.0] - 2026-12-02
 
 Upgrading: run the installer again (it generates the new shared secret), then close and reopen the plugin in Figma. The first snapshot after upgrading rebuilds every screen once, because the screen hash changed.
