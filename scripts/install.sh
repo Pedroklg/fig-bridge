@@ -18,6 +18,8 @@ done
 command -v node >/dev/null || { echo "Node.js 18+ is required (e.g. nvm install 22)"; exit 1; }
 [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 18 ] || { echo "Node.js 18+ is required"; exit 1; }
 
+FIG_BRIDGE_HOME="$DEST" node "$SRC/scripts/check-running.mjs" || true
+
 mkdir -p "$DEST"
 rm -rf "$DEST/server"
 cp -r "$SRC/server" "$DEST/"

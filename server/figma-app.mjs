@@ -4,19 +4,274 @@ import os from 'node:os';
 import path from 'node:path';
 import { config } from './config.mjs';
 import { OPEN_KINDS, parseFigmaUrl } from './figma-url.mjs';
-import { cleanTitle, waitForPlugin } from './wait.mjs';
+import { copiesPath, readCopies, recordCopy } from './files.mjs';
+import { cleanTitle, waitForPlugin, waitForPluginClient } from './wait.mjs';
 
-export { waitForPlugin };
+export { waitForPlugin, waitForPluginClient };
 export const parseOpenUrl = raw => parseFigmaUrl(raw, { allowKinds: OPEN_KINDS });
 
+const RECENT_PORT_MS = 24 * 3600 * 1000;
+const VIEW_ONLY_FALLBACK_SEC = 10;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const userDataDir = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'figma-linux-next');
-const portFile = () => path.join(userDataDir(), 'DevToolsActivePort');
+const toPosix = p => String(p || '').replace(/\\/g, '/');
 const escapeRegex = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const FLATPAK_ID_RE = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,}$/;
 const isPidAlive = pid => {
   try { process.kill(pid, 0); return true; }
   catch (e) { return e?.code === 'EPERM'; }
 };
+
+function expandHome(raw, homeDir = os.homedir()) {
+  if (!raw) return raw;
+  if (raw === '~') return homeDir;
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) return path.join(homeDir, raw.slice(2));
+  return raw;
+}
+
+function uniquePaths(list) {
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    if (!item) continue;
+    const key = toPosix(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+function detectInstallFromPath(p) {
+  const posix = toPosix(p);
+  let m = posix.match(/(?:^|\/)(?:var\/lib\/snapd\/)?snap\/bin\/([^/]+)$/);
+  if (m) return { type: 'snap', snapName: m[1] };
+  m = posix.match(/(?:^|\/)(?:var\/lib\/snapd\/)?snap\/([^/]+)\//);
+  if (m && m[1] !== 'bin' && m[1] !== 'snapd' && m[1] !== 'core') return { type: 'snap', snapName: m[1] };
+  m = posix.match(/(?:^|\/)(?:var\/lib\/flatpak|.*?\/\.local\/share\/flatpak)\/(?:app|exports\/bin)\/([^/]+)(?:\/|$)/);
+  if (m) return { type: 'flatpak', flatpakId: m[1] };
+  m = posix.match(/(?:^|\/)\.var\/app\/([^/]+)(?:\/|$)/);
+  if (m) return { type: 'flatpak', flatpakId: m[1] };
+  return null;
+}
+
+function resolveBinaryInfo(binary = config.figmaApp, {
+  pathEnv = process.env.PATH || '',
+  pathSep = path.delimiter,
+  args = config.figmaArgs,
+  env = process.env,
+  readlink = fs.readlinkSync,
+  realpath = fs.realpathSync,
+  exists = fs.existsSync,
+} = {}) {
+  const bin = String(binary || '').trim();
+  if (!bin) return { raw: '', real: null, chain: [], snapName: null, flatpakId: null };
+
+  const hasSlash = bin.includes('/') || bin.includes('\\');
+  const search = hasSlash
+    ? [bin]
+    : String(pathEnv).split(pathSep).filter(Boolean).map(d => path.join(d, bin));
+
+  let raw = hasSlash ? bin : null;
+  let real = null;
+  for (const cand of search) {
+    let resolvedReal = null;
+    try { resolvedReal = realpath(cand); } catch {}
+    if (resolvedReal || exists(cand)) {
+      raw = cand;
+      real = resolvedReal;
+      break;
+    }
+  }
+
+  const chain = [];
+  if (raw) {
+    chain.push(raw);
+    let cur = raw;
+    for (let i = 0; i < 8; i++) {
+      try {
+        const target = String(readlink(cur));
+        const next = path.posix.isAbsolute(toPosix(target)) ? target : path.posix.resolve(path.posix.dirname(toPosix(cur)), toPosix(target));
+        if (chain.some(x => toPosix(x) === toPosix(next))) break;
+        chain.push(next);
+        cur = next;
+      } catch {
+        break;
+      }
+    }
+    if (real && !chain.some(x => toPosix(x) === toPosix(real))) chain.push(real);
+  }
+
+  let snapName = null;
+  let flatpakId = null;
+  for (const p of chain) {
+    const info = detectInstallFromPath(p);
+    if (info?.type === 'snap' && !snapName) snapName = info.snapName;
+    if (info?.type === 'flatpak' && !flatpakId) flatpakId = info.flatpakId;
+  }
+  if (!snapName && real && toPosix(real) === '/usr/bin/snap' && raw) {
+    snapName = path.posix.basename(toPosix(raw));
+  }
+  if (!flatpakId && raw) {
+    const base = path.posix.basename(toPosix(raw));
+    if (base === 'flatpak' && Array.isArray(args)) {
+      const idx = args.indexOf('run');
+      for (let i = idx >= 0 ? idx + 1 : 0; i < args.length; i++) {
+        if (FLATPAK_ID_RE.test(args[i])) { flatpakId = args[i]; break; }
+      }
+    } else if (FLATPAK_ID_RE.test(base) && !/\.(?:appimage|sh|exe)$/i.test(base)) {
+      flatpakId = base;
+    }
+  }
+  if (!flatpakId && env?.FLATPAK_ID && (!chain.length || chain.some(p => toPosix(p).startsWith('/app/')))) {
+    flatpakId = env.FLATPAK_ID;
+  }
+
+  return { raw, real, chain, snapName, flatpakId };
+}
+
+function extractUserDataDirArg(cmdline) {
+  for (let i = 0; i < cmdline.length; i++) {
+    const a = cmdline[i];
+    if (a.startsWith('--user-data-dir=')) {
+      const val = a.slice('--user-data-dir='.length).trim();
+      if (val) return val;
+    }
+    if (a === '--user-data-dir' && cmdline[i + 1]) {
+      const val = cmdline[i + 1].trim();
+      if (val) return val;
+    }
+  }
+  return null;
+}
+
+function scanRunningProcesses(binary, opts = {}) {
+  const {
+    procDir = '/proc',
+    readlink = fs.readlinkSync,
+    readdir = fs.readdirSync,
+    readFile = fs.readFileSync,
+  } = opts;
+  const binInfo = resolveBinaryInfo(binary, opts);
+  const binPosixReal = binInfo.real ? toPosix(binInfo.real) : null;
+  const binPosixRaw = binInfo.raw ? toPosix(binInfo.raw) : null;
+  const baseName = path.posix.basename(toPosix(binary || 'figma-linux-next'));
+  const pids = new Set();
+  const exes = [];
+  let cmdlineUserDataDir = null;
+
+  let entries = [];
+  try { entries = readdir(procDir); } catch {}
+  for (const name of entries) {
+    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+    let exe = '';
+    try { exe = toPosix(String(readlink(path.join(procDir, name, 'exe'))).replace(/ \(deleted\)$/, '')); } catch {}
+    let cmdline = [];
+    try { cmdline = String(readFile(path.join(procDir, name, 'cmdline'), 'utf8')).split('\0').filter(Boolean); } catch {}
+
+    let matched = false;
+    if (binInfo.snapName) {
+      matched = exe.startsWith(`/snap/${binInfo.snapName}/`) || exe.startsWith(`/var/lib/snapd/snap/${binInfo.snapName}/`);
+    } else if (binInfo.flatpakId) {
+      matched = exe.startsWith(`/var/lib/flatpak/app/${binInfo.flatpakId}/`)
+        || exe.includes(`/.local/share/flatpak/app/${binInfo.flatpakId}/`)
+        || ((exe === '/usr/bin/flatpak' || exe === '/usr/bin/bwrap' || exe.startsWith('/app/')) && cmdline.includes(binInfo.flatpakId));
+    } else if (binPosixReal && binPosixReal !== '/usr/bin/snap') {
+      matched = exe === binPosixReal;
+    } else if (binPosixRaw && binPosixRaw !== '/usr/bin/snap') {
+      matched = exe === binPosixRaw;
+    } else if (baseName) {
+      matched = exe.startsWith(`/snap/${baseName}/`) || exe.startsWith(`/var/lib/snapd/snap/${baseName}/`);
+    }
+
+    if (!matched) continue;
+    pids.add(Number(name));
+    if (exe) exes.push(exe);
+    if (!cmdlineUserDataDir && cmdline.length) {
+      cmdlineUserDataDir = extractUserDataDirArg(cmdline);
+    }
+  }
+  return { binInfo, pids, exes, cmdlineUserDataDir };
+}
+
+function discoverCandidateDirs({ homeDir, xdgConfigHome, readdir = fs.readdirSync }) {
+  const dirs = [
+    xdgConfigHome ? path.join(xdgConfigHome, 'figma-linux-next') : null,
+    path.join(homeDir, '.config', 'figma-linux-next'),
+    path.join(homeDir, 'snap', 'figma-linux-next', 'current', '.config', 'figma-linux-next'),
+  ];
+  try {
+    for (const entry of readdir(path.join(homeDir, 'snap'))) {
+      if (entry.includes('figma')) dirs.push(path.join(homeDir, 'snap', entry, 'current', '.config', 'figma-linux-next'));
+    }
+  } catch {}
+  try {
+    for (const entry of readdir(path.join(homeDir, '.var', 'app'))) {
+      dirs.push(path.join(homeDir, '.var', 'app', entry, 'config', 'figma-linux-next'));
+    }
+  } catch {}
+  return uniquePaths(dirs);
+}
+
+export function resolveUserDataDir(binary = config.figmaApp, opts = {}) {
+  const {
+    homeDir = os.homedir(),
+    xdgConfigHome = process.env.XDG_CONFIG_HOME || '',
+    userDataDir: override = config.figmaUserDataDir,
+    exists = fs.existsSync,
+    stat = fs.statSync,
+    now = Date.now(),
+    recentMs = RECENT_PORT_MS,
+  } = opts;
+
+  if (override) {
+    const dir = expandHome(override, homeDir);
+    return { dir, source: 'config', candidates: [dir] };
+  }
+
+  const proc = scanRunningProcesses(binary, opts);
+  const discovered = discoverCandidateDirs({ homeDir, xdgConfigHome, readdir: opts.readdir });
+
+  if (proc.cmdlineUserDataDir) {
+    const dir = expandHome(proc.cmdlineUserDataDir, homeDir);
+    return { dir, source: 'cmdline', candidates: uniquePaths([dir, ...discovered]) };
+  }
+
+  let installType = null;
+  if (proc.binInfo.snapName) installType = { type: 'snap', snapName: proc.binInfo.snapName };
+  else if (proc.binInfo.flatpakId) installType = { type: 'flatpak', flatpakId: proc.binInfo.flatpakId };
+  else {
+    for (const exe of proc.exes) {
+      const det = detectInstallFromPath(exe);
+      if (det) { installType = det; break; }
+    }
+  }
+
+  if (installType?.type === 'snap') {
+    const dir = path.join(homeDir, 'snap', installType.snapName, 'current', '.config', 'figma-linux-next');
+    return { dir, source: 'snap', candidates: uniquePaths([dir, ...discovered]) };
+  }
+  if (installType?.type === 'flatpak') {
+    const dir = path.join(homeDir, '.var', 'app', installType.flatpakId, 'config', 'figma-linux-next');
+    return { dir, source: 'flatpak', candidates: uniquePaths([dir, ...discovered]) };
+  }
+
+  const nativeDir = path.join(xdgConfigHome || path.join(homeDir, '.config'), 'figma-linux-next');
+  const candidates = uniquePaths([nativeDir, ...discovered]);
+  const hasRecentPort = d => {
+    try {
+      const st = stat(path.join(d, 'DevToolsActivePort'));
+      return now - st.mtimeMs <= recentMs;
+    } catch { return false; }
+  };
+
+  if (hasRecentPort(nativeDir) || exists(path.join(nativeDir, 'SingletonLock'))) {
+    return { dir: nativeDir, source: 'native', candidates };
+  }
+  for (const cand of candidates) {
+    if (hasRecentPort(cand)) return { dir: cand, source: 'recent-port', candidates };
+  }
+  return { dir: nativeDir, source: 'native', candidates };
+}
 
 export function assertOpenSupported() {
   if (process.platform !== 'linux') {
@@ -33,29 +288,35 @@ async function fetchJson(url, timeoutMs = 3000) {
   return res.json();
 }
 
-export async function findDevtoolsPort() {
-  let raw;
-  try { raw = fs.readFileSync(portFile(), 'utf8'); } catch { return null; }
-  const port = Number(raw.split(/\r?\n/)[0]?.trim());
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
-  try {
-    await fetchJson(`http://127.0.0.1:${port}/json/version`, 2000);
-    return port;
-  } catch { return null; }
+export async function findDevtoolsPortInfo(opts = {}) {
+  const {
+    binary = config.figmaApp,
+    fetchJson: fj = fetchJson,
+    readFile = fs.readFileSync,
+  } = opts;
+  const resolved = resolveUserDataDir(binary, opts);
+  const checked = [];
+  for (const dir of resolved.candidates) {
+    const pFile = path.join(dir, 'DevToolsActivePort');
+    checked.push(pFile);
+    let raw;
+    try { raw = readFile(pFile, 'utf8'); } catch { continue; }
+    const port = Number(raw.split(/\r?\n/)[0]?.trim());
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) continue;
+    try {
+      const ver = await fj(`http://127.0.0.1:${port}/json/version`, 2000);
+      if (ver && typeof ver === 'object') return { port, dir, portFile: pFile, checked };
+    } catch {}
+  }
+  return { port: null, dir: resolved.dir, portFile: null, checked };
 }
 
-function resolveBinary(binary) {
-  const dirs = binary.includes('/') || binary.includes('\\')
-    ? ['']
-    : String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
-  for (const dir of dirs) {
-    try { return fs.realpathSync(dir ? path.join(dir, binary) : binary); } catch {}
-  }
-  return null;
+export async function findDevtoolsPort(opts = {}) {
+  return (await findDevtoolsPortInfo(opts)).port;
 }
 
 export function singletonLockPid(
-  lockPath = path.join(userDataDir(), 'SingletonLock'),
+  lockPath = path.join(resolveUserDataDir().dir, 'SingletonLock'),
   { readlink = fs.readlinkSync, isAlive = isPidAlive } = {},
 ) {
   try {
@@ -69,25 +330,19 @@ export function singletonLockPid(
   }
 }
 
-export function findRunningPids(
-  binary,
-  { procDir = '/proc', lockPath = path.join(userDataDir(), 'SingletonLock'), readlink = fs.readlinkSync, isAlive = isPidAlive } = {},
-) {
-  const pids = new Set();
-  const exe = resolveBinary(binary);
-  if (exe) {
-    let entries = [];
-    try { entries = fs.readdirSync(procDir); } catch {}
-    for (const name of entries) {
-      if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
-      try {
-        const target = readlink(path.join(procDir, name, 'exe')).replace(/ \(deleted\)$/, '');
-        if (target === exe) pids.add(Number(name));
-      } catch {}
+export function findRunningPids(binary, opts = {}) {
+  const { readlink = fs.readlinkSync, isAlive = isPidAlive } = opts;
+  const { pids } = scanRunningProcesses(binary, opts);
+  if (opts.lockPath) {
+    const lockPid = singletonLockPid(opts.lockPath, { readlink, isAlive });
+    if (lockPid) pids.add(lockPid);
+  } else {
+    const { candidates } = resolveUserDataDir(binary, opts);
+    for (const dir of candidates) {
+      const lockPid = singletonLockPid(path.join(dir, 'SingletonLock'), { readlink, isAlive });
+      if (lockPid) pids.add(lockPid);
     }
   }
-  const lockPid = singletonLockPid(lockPath, { readlink, isAlive });
-  if (lockPid) pids.add(lockPid);
   return [...pids];
 }
 
@@ -107,10 +362,10 @@ export async function launch({ url, restart = false }) {
   const binary = config.figmaApp;
   const extraArgs = config.figmaArgs;
 
-  const existing = await findDevtoolsPort();
-  if (existing) {
+  const existing = await findDevtoolsPortInfo({ binary });
+  if (existing.port) {
     await forwardToRunning(binary, [...extraArgs, url]);
-    return existing;
+    return existing.port;
   }
 
   const pids = findRunningPids(binary);
@@ -126,7 +381,8 @@ export async function launch({ url, restart = false }) {
     }
   }
 
-  try { fs.rmSync(portFile(), { force: true }); } catch {}
+  for (const p of existing.checked) { try { fs.rmSync(p, { force: true }); } catch {} }
+  const allChecked = new Set(existing.checked);
   let spawnErr = null;
   let exitFailure = null;
   let wake = null;
@@ -144,8 +400,9 @@ export async function launch({ url, restart = false }) {
   while (Date.now() < deadline) {
     if (spawnErr) throw new Error(`failed to launch ${binary}: ${spawnErr.message}`);
     if (exitFailure) throw new Error(`${binary} exited immediately (${exitFailure})`);
-    const port = await findDevtoolsPort();
-    if (port) return port;
+    const info = await findDevtoolsPortInfo({ binary });
+    for (const p of info.checked) allChecked.add(p);
+    if (info.port) return info.port;
     await new Promise(r => {
       const t = setTimeout(() => { wake = null; r(); }, 300);
       wake = () => { clearTimeout(t); wake = null; r(); };
@@ -153,7 +410,7 @@ export async function launch({ url, restart = false }) {
   }
   if (spawnErr) throw new Error(`failed to launch ${binary}: ${spawnErr.message}`);
   if (exitFailure) throw new Error(`${binary} exited immediately (${exitFailure})`);
-  throw new Error(`${binary} did not expose remote debugging within 30s`);
+  throw new Error(`${binary} did not expose remote debugging within 30s (checked: ${[...allChecked].join(', ')})`);
 }
 
 export async function connectCdp(wsUrl, { deadline = Date.now() + 15_000, openTimeoutMs = 10_000, sendTimeoutMs = 15_000 } = {}) {
@@ -228,19 +485,67 @@ async function dispatchKey(cdp, key, code, vk, modifiers = 0) {
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }
 
-export async function openAndRunPlugin({ port, key, pluginName = 'fig-bridge', devMode = false, timeoutMs = config.openTimeoutSec * 1000 }) {
-  assertOpenSupported();
-  const cdpPort = port ?? await findDevtoolsPort();
-  if (!cdpPort) throw new Error('figma-linux-next remote debugging port is not reachable');
+export async function detectViewOnly(cdp) {
+  const res = await cdp.send('Runtime.evaluate', {
+    expression: `(() => {
+      if (document.querySelector('[data-testid*="view-only" i], [data-testid*="view_only" i], [data-testid*="request-edit" i], [data-testid*="ask-to-edit" i]')) return true;
+      const re = /^(?:view only|can view|ask to edit|request edit access|somente visualiza[cç][aã]o|somente leitura|pedir acesso para editar|solicitar edi[cç][aã]o|s[oó]lo lectura|solo lectura)$/i;
+      for (const el of document.querySelectorAll('button, [role="button"], [aria-label]')) {
+        const aria = (el.getAttribute('aria-label') || '').trim();
+        const text = (el.textContent || '').trim();
+        if ((aria && aria.length <= 40 && re.test(aria)) || (text && text.length <= 40 && re.test(text))) return true;
+      }
+      return false;
+    })()`,
+    returnByValue: true,
+  });
+  return Boolean(res?.result?.value);
+}
 
+const FILE_KEY_RE = /figma\.com\/(?:design|file)\/([A-Za-z0-9]+)(?:[/?#]|$)/;
+
+function withNodeId(rawUrl, nodeIdParam) {
+  if (!nodeIdParam) return rawUrl;
+  const u = new URL(rawUrl);
+  u.searchParams.set('node-id', nodeIdParam);
+  return u.toString();
+}
+
+function stripNodeId(rawUrl) {
+  const u = new URL(rawUrl);
+  u.searchParams.delete('node-id');
+  return u.toString();
+}
+
+function nameFromUrl(rawUrl) {
+  try {
+    const segs = new URL(rawUrl).pathname.split('/').filter(Boolean);
+    return segs[2] ? decodeURIComponent(segs[2]).replace(/-/g, ' ') : '';
+  } catch {
+    return '';
+  }
+}
+
+export function formatCopyAge(createdAt, now = Date.now()) {
+  const ts = Date.parse(createdAt || '');
+  if (!Number.isFinite(ts)) return 'unknown age';
+  const sec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hrs = Math.floor(min / 60);
+  if (hrs < 48) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+async function waitForFileTarget({ port, key, timeoutMs, fetchJson: fj = fetchJson, connectCdp: cdpConnect = connectCdp }) {
   const fileTabRe = new RegExp(`figma\\.com/(?:design|file)/${escapeRegex(key)}(?:[/?#]|$)`);
   const deadline = Date.now() + timeoutMs;
   let loginSeenAt = 0;
-  let sentDevMode = false;
 
   while (Date.now() < deadline) {
     let targets = [];
-    try { targets = await fetchJson(`http://127.0.0.1:${cdpPort}/json/list`); } catch { await sleep(400); continue; }
+    try { targets = await fj(`http://127.0.0.1:${port}/json/list`); } catch { await sleep(400); continue; }
 
     const pages = targets.filter(t => t.type === 'page');
     const target = pages.find(t => t.webSocketDebuggerUrl && fileTabRe.test(t.url || ''));
@@ -254,7 +559,7 @@ export async function openAndRunPlugin({ port, key, pluginName = 'fig-bridge', d
 
     let cdp;
     try {
-      cdp = await connectCdp(target.webSocketDebuggerUrl, { deadline });
+      cdp = await cdpConnect(target.webSocketDebuggerUrl, { deadline });
       let title = '';
       let titleWaitUntil = 0;
       let ready = false;
@@ -282,30 +587,11 @@ export async function openAndRunPlugin({ port, key, pluginName = 'fig-bridge', d
       }
 
       if (!ready) throw Object.assign(new Error(`timed out after ${Math.round(timeoutMs / 1000)}s waiting for Figma editor canvas to load`), { fatal: true });
-
-      // Validated Quick Actions sequence in figma-linux-next
-      const startedAt = Date.now();
-      await cdp.send('Page.bringToFront');
-      await cdp.send('Runtime.evaluate', { expression: 'document.querySelector("canvas")?.focus(); window.focus()' });
-      await dispatchKey(cdp, 'Escape', 'Escape', 27);
-      await sleep(300);
-      if (devMode && !sentDevMode) {
-        sentDevMode = true;
-        await dispatchKey(cdp, 'D', 'KeyD', 68, 8);
-        await sleep(800);
-      }
-      await dispatchKey(cdp, '/', 'Slash', 191, 2);
-      await sleep(900);
-      await cdp.send('Input.insertText', { text: pluginName });
-      await sleep(1200);
-      await dispatchKey(cdp, 'Enter', 'Enter', 13);
-
-      return { title, startedAt };
+      return { cdp, target, title, deadline };
     } catch (e) {
+      cdp?.close();
       if (e.fatal || Date.now() >= deadline) throw e;
       await sleep(400);
-    } finally {
-      cdp?.close();
     }
   }
 
@@ -313,19 +599,317 @@ export async function openAndRunPlugin({ port, key, pluginName = 'fig-bridge', d
   throw new Error(`timed out after ${Math.round(timeoutMs / 1000)}s waiting for Figma file tab (${key})`);
 }
 
-export async function openFigmaFile(hub, { url, restart = false, devMode = false, pluginName = 'fig-bridge', onTick }) {
-  const parsed = parseOpenUrl(url);
-  assertOpenSupported();
-  if (hub.role === 'error') throw new Error(hub.error);
-  const port = await launch({ url: parsed.url, restart });
-  const attempts = 3;
-  let file, title;
-  for (let i = 1; !file; i++) {
-    // the editor can accept keys before Quick Actions is ready, so retry
-    let startedAt;
-    ({ title, startedAt } = await openAndRunPlugin({ port, key: parsed.key, pluginName, devMode: devMode && i === 1 }));
-    try { file = await waitForPlugin(hub, title, i < attempts ? 30 : config.pluginWaitSec, onTick, startedAt); }
-    catch (e) { if (i >= attempts) throw e; }
+async function runQuickActions(cdp, text, { devMode = false } = {}) {
+  // Validated Quick Actions sequence in figma-linux-next
+  const startedAt = Date.now();
+  await cdp.send('Page.bringToFront');
+  await cdp.send('Runtime.evaluate', { expression: 'document.querySelector("canvas")?.focus(); window.focus()' });
+  await dispatchKey(cdp, 'Escape', 'Escape', 27);
+  await sleep(300);
+  if (devMode) {
+    await dispatchKey(cdp, 'D', 'KeyD', 68, 8);
+    await sleep(800);
   }
-  return { file, title, url: parsed.url, key: parsed.key, converted: parsed.converted };
+  await dispatchKey(cdp, '/', 'Slash', 191, 2);
+  await sleep(900);
+  await cdp.send('Input.insertText', { text });
+  await sleep(1200);
+  return startedAt;
+}
+
+export async function openAndRunPlugin({ port, key, pluginName = 'fig-bridge', devMode = false, timeoutMs = config.openTimeoutSec * 1000, _deps = {} }) {
+  if (!_deps.skipPlatformCheck) assertOpenSupported();
+  const cdpPort = port ?? await findDevtoolsPort();
+  if (!cdpPort) throw new Error('figma-linux-next remote debugging port is not reachable');
+
+  const { cdp, title } = await waitForFileTarget({ port: cdpPort, key, timeoutMs, fetchJson: _deps.fetchJson, connectCdp: _deps.connectCdp });
+  try {
+    const startedAt = await runQuickActions(cdp, pluginName, { devMode });
+    await dispatchKey(cdp, 'Enter', 'Enter', 13);
+    return { title, startedAt };
+  } finally {
+    cdp.close();
+  }
+}
+
+async function duplicateInQuickActions({ port, key, title, timeoutMs, dupWaitMs = 20_000, fetchJson: fj = fetchJson, connectCdp: cdpConnect = connectCdp }) {
+  let knownTargets = [];
+  try { knownTargets = await fj(`http://127.0.0.1:${port}/json/list`); } catch {}
+  const knownIds = new Set(knownTargets.filter(t => t.type === 'page').map(t => t.id));
+
+  const { cdp, target, title: loadedTitle } = await waitForFileTarget({ port, key, timeoutMs, fetchJson: fj, connectCdp: cdpConnect });
+  const origTitle = title || loadedTitle;
+  try {
+    await runQuickActions(cdp, 'Duplicate to your drafts');
+    const menuCheck = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const items = [...document.querySelectorAll('[role="option"], [role="menuitem"]')].filter(el => el.offsetParent !== null);
+        if (!items.length) return { seen: false };
+        const hit = items.find(el => /duplicate to your drafts/i.test(el.textContent || ''));
+        if (!hit) return { seen: true, available: false };
+        const disabled = hit.getAttribute('aria-disabled') === 'true' || hit.hasAttribute('disabled');
+        return { seen: true, available: !disabled };
+      })()`,
+      returnByValue: true,
+    }).catch(() => null);
+    const status = menuCheck?.result?.value;
+    if (status?.seen && !status.available) {
+      await dispatchKey(cdp, 'Escape', 'Escape', 27);
+      throw new Error(`cannot duplicate "${origTitle || key}": "Duplicate to your drafts" is unavailable (the file owner may have disallowed copying)`);
+    }
+    await dispatchKey(cdp, 'Enter', 'Enter', 13);
+  } finally {
+    cdp.close();
+  }
+
+  const deadline = Date.now() + Math.min(timeoutMs, dupWaitMs);
+  while (Date.now() < deadline) {
+    let targets = [];
+    try { targets = await fj(`http://127.0.0.1:${port}/json/list`); } catch { await sleep(400); continue; }
+    for (const t of targets) {
+      if (t.type !== 'page' || !t.webSocketDebuggerUrl) continue;
+      const m = (t.url || '').match(FILE_KEY_RE);
+      if (!m || m[1] === key) continue;
+      if (!knownIds.has(t.id) || t.id === target.id) {
+        return { copyKey: m[1], copyUrl: t.url, origTitle };
+      }
+    }
+    await sleep(400);
+  }
+  throw new Error(`cannot duplicate "${origTitle || key}": "Duplicate to your drafts" is unavailable or no copy tab appeared`);
+}
+
+async function runPluginWithRetries({ hub, port, key, devMode = false, pluginName, onTick, excludeIds, _deps = {} }) {
+  const waitClient = _deps.waitForPluginClient || waitForPluginClient;
+  const timeoutMs = _deps.timeoutMs ?? config.openTimeoutSec * 1000;
+  const attempts = 3;
+  for (let i = 1; ; i++) {
+    // the editor can accept keys before Quick Actions is ready, so retry
+    const { title, startedAt } = await openAndRunPlugin({ port, key, pluginName, devMode: devMode && i === 1, timeoutMs, _deps });
+    try {
+      const client = await waitClient(hub, title, i < attempts ? 30 : config.pluginWaitSec, onTick, startedAt, { excludeIds });
+      return { client, title };
+    } catch (e) {
+      if (i >= attempts) throw e;
+    }
+  }
+}
+
+export async function openFigmaFile(hub, {
+  url,
+  restart = false,
+  devMode = false,
+  duplicate = config.openDuplicate,
+  freshCopy = false,
+  pluginName = 'fig-bridge',
+  onTick,
+  _deps = {},
+}) {
+  const parsed = parseOpenUrl(url);
+  if (!_deps.skipPlatformCheck) assertOpenSupported();
+  if (hub.role === 'error') throw new Error(hub.error);
+  if (duplicate !== 'auto' && duplicate !== true && duplicate !== false) {
+    throw new Error(`invalid duplicate option: ${JSON.stringify(duplicate)} (expected "auto", true, or false)`);
+  }
+
+  const origNodeIdParam = new URL(parsed.url).searchParams.get('node-id');
+  const copiesFile = _deps.copiesFile || copiesPath();
+  const launchFn = _deps.launch || launch;
+  const fj = _deps.fetchJson || fetchJson;
+  const cdpConnect = _deps.connectCdp || connectCdp;
+  const waitClient = _deps.waitForPluginClient || waitForPluginClient;
+  const viewOnlyWaitSec = _deps.viewOnlyWaitSec ?? VIEW_ONLY_FALLBACK_SEC;
+  const dupWaitMs = _deps.dupWaitMs ?? 20_000;
+  const timeoutMs = _deps.timeoutMs ?? config.openTimeoutSec * 1000;
+
+  const knownClientIds = new Set(((await hub.status()).files || []).map(f => f.id).filter(Boolean));
+  const shouldDuplicate = duplicate === true || (duplicate === 'auto' && !devMode);
+
+  if (shouldDuplicate && !freshCopy) {
+    const existingCopy = readCopies(copiesFile)[parsed.key];
+    if (existingCopy?.copyKey && existingCopy?.copyUrl) {
+      const targetUrl = withNodeId(existingCopy.copyUrl, origNodeIdParam);
+      const copyAge = formatCopyAge(existingCopy.createdAt);
+      const port = await launchFn({ url: targetUrl, restart });
+      let client, title;
+      try {
+        ({ client, title } = await runPluginWithRetries({ hub, port, key: existingCopy.copyKey, pluginName, onTick, excludeIds: knownClientIds, _deps }));
+      } catch (e) {
+        throw new Error(`${e.message} (recorded copy ${existingCopy.copyKey} failed to open; pass --fresh-copy / freshCopy: true to duplicate again)`);
+      }
+      return {
+        file: client.file,
+        clientId: client.id,
+        title,
+        url: targetUrl,
+        key: existingCopy.copyKey,
+        originalKey: parsed.key,
+        originalUrl: parsed.url,
+        originalName: existingCopy.originalName || title,
+        duplicated: true,
+        reusedCopy: true,
+        copyAge,
+        converted: parsed.converted,
+      };
+    }
+  }
+
+  const port = await launchFn({ url: parsed.url, restart });
+
+  const duplicateAndConnect = async origTitle => {
+    const dup = await duplicateInQuickActions({ port, key: parsed.key, title: origTitle, timeoutMs, dupWaitMs, fetchJson: fj, connectCdp: cdpConnect });
+    const { client, title: copyTitle } = await runPluginWithRetries({ hub, port, key: dup.copyKey, pluginName, onTick, excludeIds: knownClientIds, _deps });
+    const copyLink = withNodeId(dup.copyUrl, origNodeIdParam);
+    recordCopy(parsed.key, {
+      copyKey: dup.copyKey,
+      copyUrl: stripNodeId(dup.copyUrl),
+      createdAt: new Date().toISOString(),
+      originalName: dup.origTitle || nameFromUrl(parsed.url),
+      ...(copyTitle ? { copyName: copyTitle } : {}),
+    }, copiesFile);
+    return {
+      file: client.file,
+      clientId: client.id,
+      title: copyTitle,
+      url: copyLink,
+      key: dup.copyKey,
+      originalKey: parsed.key,
+      originalUrl: parsed.url,
+      originalName: dup.origTitle || copyTitle,
+      duplicated: true,
+      reusedCopy: false,
+      copyAge: null,
+      converted: parsed.converted,
+    };
+  };
+
+  if (duplicate === true) {
+    const { cdp, title } = await waitForFileTarget({ port, key: parsed.key, timeoutMs, fetchJson: fj, connectCdp: cdpConnect });
+    cdp.close();
+    return duplicateAndConnect(title);
+  }
+
+  if (duplicate === 'auto' && !devMode) {
+    const { cdp, title } = await waitForFileTarget({ port, key: parsed.key, timeoutMs, fetchJson: fj, connectCdp: cdpConnect });
+    let viewOnly = false;
+    let startedAt = 0;
+    try {
+      viewOnly = await detectViewOnly(cdp);
+      if (!viewOnly) {
+        startedAt = await runQuickActions(cdp, pluginName);
+        await dispatchKey(cdp, 'Enter', 'Enter', 13);
+      }
+    } finally {
+      cdp.close();
+    }
+    if (viewOnly) return duplicateAndConnect(title);
+    try {
+      const client = await waitClient(hub, title, viewOnlyWaitSec, onTick, startedAt, { excludeIds: knownClientIds });
+      return { file: client.file, clientId: client.id, title, url: parsed.url, key: parsed.key, duplicated: false, reusedCopy: false, copyAge: null, converted: parsed.converted };
+    } catch {
+      // never duplicate an editable file just because the plugin was slow
+      try {
+        const { client, title: t } = await runPluginWithRetries({ hub, port, key: parsed.key, devMode, pluginName, onTick, excludeIds: knownClientIds, _deps });
+        return { file: client.file, clientId: client.id, title: t, url: parsed.url, key: parsed.key, duplicated: false, reusedCopy: false, copyAge: null, converted: parsed.converted };
+      } catch (e) {
+        throw new Error(`${e.message.replace(/\.$/, '')}. If the file is view-only, run open again with --duplicate (MCP duplicate: true).`);
+      }
+    }
+  }
+
+  const { client, title } = await runPluginWithRetries({ hub, port, key: parsed.key, devMode, pluginName, onTick, excludeIds: knownClientIds, _deps });
+  return { file: client.file, clientId: client.id, title, url: parsed.url, key: parsed.key, duplicated: false, reusedCopy: false, copyAge: null, converted: parsed.converted };
+}
+
+export function groupOpenUrls(urls) {
+  const groups = [];
+  const byKey = new Map();
+  const invalid = [];
+  for (const rawUrl of urls) {
+    let parsed;
+    try { parsed = parseOpenUrl(rawUrl); }
+    catch (e) { invalid.push({ rawUrl, error: e.message }); continue; }
+    let g = byKey.get(parsed.key);
+    if (!g) {
+      g = { key: parsed.key, primary: parsed, urls: [parsed] };
+      byKey.set(parsed.key, g);
+      groups.push(g);
+    } else {
+      g.urls.push(parsed);
+    }
+  }
+  return { groups, invalid };
+}
+
+export async function openFigmaFiles(hub, urls, {
+  restart = false,
+  devMode = false,
+  duplicate = config.openDuplicate,
+  freshCopy = false,
+  pluginName = 'fig-bridge',
+  snapshotOpts = null,
+  onTick,
+  onResult,
+  openOne = openFigmaFile,
+  runSnapshot,
+  skipPlatformCheck = false,
+} = {}) {
+  const { groups, invalid } = groupOpenUrls(urls);
+  if (!groups.length && invalid.length === 1) throw new Error(invalid[0].error);
+  if (!skipPlatformCheck) assertOpenSupported();
+
+  const results = [];
+  let canRestart = Boolean(restart);
+
+  for (const group of groups) {
+    try {
+      const opened = await openOne(hub, {
+        url: group.primary.url,
+        restart: canRestart,
+        devMode,
+        duplicate,
+        freshCopy,
+        pluginName,
+        onTick,
+      });
+      canRestart = false;
+      let snapRes = null;
+      if (snapshotOpts && runSnapshot) {
+        snapRes = await runSnapshot(hub, { ...snapshotOpts, clientId: opened.clientId });
+      }
+      const item = {
+        key: group.key,
+        url: opened.url,
+        linkCount: group.urls.length,
+        ok: true,
+        file: opened.file,
+        clientId: opened.clientId,
+        duplicated: Boolean(opened.duplicated),
+        reusedCopy: Boolean(opened.reusedCopy),
+        copyAge: opened.copyAge || null,
+        converted: Boolean(group.primary.converted),
+        snapshot: snapRes,
+      };
+      results.push(item);
+      onResult?.(item);
+    } catch (e) {
+      const item = {
+        key: group.key,
+        url: group.primary.url,
+        linkCount: group.urls.length,
+        ok: false,
+        error: e.message,
+      };
+      results.push(item);
+      onResult?.(item);
+    }
+  }
+
+  for (const bad of invalid) {
+    const item = { key: bad.rawUrl, url: bad.rawUrl, linkCount: 1, ok: false, error: bad.error };
+    results.push(item);
+    onResult?.(item);
+  }
+
+  return { results, ok: results.every(r => r.ok) };
 }

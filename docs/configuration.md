@@ -56,6 +56,8 @@ Because these variables locate the files themselves, set them in your shell or M
 | `open.app` | `FIG_BRIDGE_FIGMA_APP` | `"figma-linux-next"` | Binary name or path for `figma-linux-next` (`open` command, Linux). |
 | `open.args` | `FIG_BRIDGE_FIGMA_ARGS` | `[]` | Extra arguments for `figma-linux-next` (array of strings or space-separated string; on WSL, `["--ignore-gpu-blocklist"]` fixes "trouble with WebGL"; set `GALLIUM_DRIVER=d3d12` in the shell environment, not here). |
 | `open.timeoutSec` | `FIG_BRIDGE_OPEN_TIMEOUT_SEC` | `90` | Seconds to wait for the Figma file tab and editor canvas to load before starting the plugin (`> 0`). |
+| `open.userDataDir` | `FIG_BRIDGE_FIGMA_USER_DATA_DIR` | `null` | Override `figma-linux-next` user data directory (auto-detected for snap, flatpak, and native installs when `null`). |
+| `open.duplicate` | `FIG_BRIDGE_OPEN_DUPLICATE` | `"auto"` | Duplicate view-only files to drafts (`"auto"` = only when view-only and `devMode` is unset, `true` = always work on a copy, `false` = never). |
 
 ## Secrets (`.env`)
 

@@ -30,7 +30,7 @@ function readEnvFile(file) {
 
 const TOP_KEYS = new Set(['port', 'host', 'out', 'timeoutMs', 'maxText', 'previewMax', 'dedupe', 'restCacheHours', 'snapshot', 'open']);
 const SNAPSHOT_KEYS = new Set(['scale', 'cssDepth', 'limit', 'screenTypes', 'componentMinSize', 'skipPages', 'pluginWaitSec']);
-const OPEN_KEYS = new Set(['app', 'args', 'timeoutSec']);
+const OPEN_KEYS = new Set(['app', 'args', 'timeoutSec', 'userDataDir', 'duplicate']);
 
 function readConfigFile(file) {
   if (!fs.existsSync(file)) return {};
@@ -150,6 +150,23 @@ const argsRule = raw => {
   return { ok: false };
 };
 
+const optionalStrRule = raw => (raw === null
+  ? { ok: true, value: null }
+  : (typeof raw === 'string' && raw.trim() ? { ok: true, value: raw.trim() } : { ok: false }));
+
+const duplicateRule = (raw, source) => {
+  if (typeof raw === 'boolean') return { ok: true, value: raw };
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    if (s === 'auto') return { ok: true, value: 'auto' };
+    if (source === 'env') {
+      if (s === 'true' || s === '1') return { ok: true, value: true };
+      if (s === 'false' || s === '0') return { ok: true, value: false };
+    }
+  }
+  return { ok: false };
+};
+
 function resolveSecret(envKey) {
   for (const [src, raw] of [['env', process.env[envKey]], ['.env', fileEnv[envKey]]]) {
     if (present(raw) === undefined) continue;
@@ -180,6 +197,8 @@ export const config = {
   figmaApp: resolve('open.app', 'FIG_BRIDGE_FIGMA_APP', 'figma-linux-next', nonEmptyStr()),
   figmaArgs: resolve('open.args', 'FIG_BRIDGE_FIGMA_ARGS', [], argsRule),
   openTimeoutSec: resolve('open.timeoutSec', 'FIG_BRIDGE_OPEN_TIMEOUT_SEC', 90, numRule({ gt: 0 })),
+  figmaUserDataDir: resolve('open.userDataDir', 'FIG_BRIDGE_FIGMA_USER_DATA_DIR', null, optionalStrRule),
+  openDuplicate: resolve('open.duplicate', 'FIG_BRIDGE_OPEN_DUPLICATE', 'auto', duplicateRule),
   secret: resolveSecret('FIG_BRIDGE_SECRET'),
   figmaToken: resolveSecret('FIGMA_TOKEN'),
 };

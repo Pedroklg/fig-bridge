@@ -14,3 +14,4 @@
 | Snapshot keeps waiting for the plugin | Open (or reopen) the fig-bridge plugin in the file within `snapshot.pluginWaitSec` seconds (default `120`) |
 | `tree.txt` shows `⚠ component set has errors in Figma` | The component set has an error in Figma itself. The screen is still produced, without that instance's props. Fix the component in Figma |
 | `rest_*` returns 429 | The REST API rate limit was reached. The error says when to retry; wait until then |
+| `status` or tool errors say `leader is v..., this session is v...; close old Claude Code sessions` | An older Claude Code session is still holding the leader port after an upgrade. Close the old Claude Code session(s); newer servers also hand off automatically once idle |

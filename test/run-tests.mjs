@@ -563,6 +563,8 @@ fs.writeFileSync(customCfgFile, JSON.stringify({
     app: '/usr/bin/figma',
     args: ['--ignore-gpu-blocklist', '--ozone-platform=wayland'],
     timeoutSec: 45,
+    userDataDir: '/tmp/custom-figma-data',
+    duplicate: false,
   },
 }));
 const jsonCfgRes = await loadCfg({ FIG_BRIDGE_CONFIG: customCfgFile });
@@ -587,7 +589,9 @@ ok(
   && jc?.pluginWaitSec === 30
   && jc?.figmaApp === '/usr/bin/figma'
   && JSON.stringify(jc?.figmaArgs) === '["--ignore-gpu-blocklist","--ozone-platform=wayland"]'
-  && jc?.openTimeoutSec === 45,
+  && jc?.openTimeoutSec === 45
+  && jc?.figmaUserDataDir === '/tmp/custom-figma-data'
+  && jc?.openDuplicate === false,
   'config.json loads nested keys, arrays, booleans, boundary values, and relative out without warnings',
 );
 
@@ -611,6 +615,8 @@ const overrideRes = await loadCfg({
   FIG_BRIDGE_SNAPSHOT_SCALE: '',
   FIG_BRIDGE_DEDUPE: '1',
   FIG_BRIDGE_FIGMA_ARGS: '  ',
+  FIG_BRIDGE_FIGMA_USER_DATA_DIR: '/env/user-data',
+  FIG_BRIDGE_OPEN_DUPLICATE: 'true',
 });
 ok(
   overrideRes.code === 0
@@ -618,7 +624,9 @@ ok(
   && overrideRes.data?.config?.port === 4567
   && overrideRes.data?.config?.snapshotScale === 0.5
   && overrideRes.data?.config?.dedupe === true
-  && JSON.stringify(overrideRes.data?.config?.figmaArgs) === '["--ignore-gpu-blocklist","--ozone-platform=wayland"]',
+  && JSON.stringify(overrideRes.data?.config?.figmaArgs) === '["--ignore-gpu-blocklist","--ozone-platform=wayland"]'
+  && overrideRes.data?.config?.figmaUserDataDir === '/env/user-data'
+  && overrideRes.data?.config?.openDuplicate === true,
   'env vars override config.json while empty env vars leave config.json values intact',
 );
 
@@ -716,6 +724,8 @@ fs.writeFileSync(invalidValsFile, JSON.stringify({
     app: '',
     args: [123],
     timeoutSec: 0,
+    userDataDir: '',
+    duplicate: 'maybe',
   },
 }));
 const badJsonVals = await loadCfg({ FIG_BRIDGE_CONFIG: invalidValsFile });
@@ -740,12 +750,16 @@ ok(
   && bjv?.figmaApp === 'figma-linux-next'
   && JSON.stringify(bjv?.figmaArgs) === '[]'
   && bjv?.openTimeoutSec === 90
+  && bjv?.figmaUserDataDir === null
+  && bjv?.openDuplicate === 'auto'
   && badJsonVals.err.includes('invalid port=99999')
   && badJsonVals.err.includes('non-loopback host="0.0.0.0"')
   && badJsonVals.err.includes('invalid dedupe="nope"')
   && badJsonVals.err.includes('invalid snapshot.cssDepth=1.5')
   && badJsonVals.err.includes('invalid snapshot.skipPages="["')
-  && badJsonVals.err.includes('invalid open.args=[123]'),
+  && badJsonVals.err.includes('invalid open.args=[123]')
+  && badJsonVals.err.includes('invalid open.userDataDir=""')
+  && badJsonVals.err.includes('invalid open.duplicate="maybe"'),
   'invalid config.json values warn and fall back to defaults',
 );
 
@@ -851,9 +865,9 @@ ok(
   && envExample.includes('docs/configuration.md')
   && !/^\s*(?:export\s+)?FIG_BRIDGE_SECRET=.*[^\s"']/m.test(envExample)
   && /^FIGMA_TOKEN=$/m.test(envExample)
-  && defaultEntries.length === 20
+  && defaultEntries.length === 22
   && missingDocEntries.length === 0,
-  '.env.example keeps only secrets and docs/configuration.md covers all 20 config entries',
+  '.env.example keeps only secrets and docs/configuration.md covers all 22 config entries',
 );
 
 const urlTests = await new Promise(res => {
@@ -2091,6 +2105,627 @@ const batchDCheck = await new Promise(res => {
 });
 const batchDOk = batchDCheck.code === 0 && batchDCheck.out.includes('BATCHD_OK');
 ok(batchDOk, `open helpers, dedupe scope, rest corrupt cache/S3 errors, and fidelity tools${batchDOk ? '' : `: ${batchDCheck.err || batchDCheck.out}`}`);
+
+const portHandoff = await freePort();
+const portHandoffBusy = await freePort();
+const portHealthChk = await freePort();
+const brief12Check = await new Promise(res => {
+  const brief12Script = `
+    import assert from 'node:assert/strict';
+    import { spawn } from 'node:child_process';
+    import crypto from 'node:crypto';
+    import fs from 'node:fs';
+    import http from 'node:http';
+    import path from 'node:path';
+    import { config } from ${JSON.stringify(new URL('../server/config.mjs', import.meta.url).href)};
+    import {
+      detectViewOnly, findDevtoolsPort, findDevtoolsPortInfo, findRunningPids, formatCopyAge,
+      groupOpenUrls, openFigmaFile, openFigmaFiles, resolveUserDataDir,
+    } from ${JSON.stringify(new URL('../server/figma-app.mjs', import.meta.url).href)};
+    import { readCopies, recordCopy, findRecordedCopy } from ${JSON.stringify(new URL('../server/files.mjs', import.meta.url).href)};
+    import { compareVersions, Hub } from ${JSON.stringify(new URL('../server/hub.mjs', import.meta.url).href)};
+    import { snapshot } from ${JSON.stringify(new URL('../server/snapshot.mjs', import.meta.url).href)};
+    import { buildTools } from ${JSON.stringify(new URL('../server/tools.mjs', import.meta.url).href)};
+
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const workRoot = path.join(${JSON.stringify(tmp)}, 'brief12');
+    fs.mkdirSync(workRoot, { recursive: true });
+
+    // 1. userDataDir resolution & snap process matching (fake /proc + fake home)
+    {
+      const fakeHome = path.join(workRoot, 'home-dirs');
+      const nativeDir = path.join(fakeHome, '.config', 'figma-linux-next');
+      const xdgRoot = path.join(fakeHome, 'xdg');
+      const xdgDir = path.join(xdgRoot, 'figma-linux-next');
+      const snapDir = path.join(fakeHome, 'snap', 'figma-linux-next', 'current', '.config', 'figma-linux-next');
+      const flatpakDir = path.join(fakeHome, '.var', 'app', 'io.github.example.FigmaNext', 'config', 'figma-linux-next');
+      fs.mkdirSync(nativeDir, { recursive: true });
+      fs.mkdirSync(snapDir, { recursive: true });
+      fs.mkdirSync(flatpakDir, { recursive: true });
+
+      const snapProc = path.join(workRoot, 'proc-snap');
+      fs.mkdirSync(path.join(snapProc, '1111'), { recursive: true });
+      fs.mkdirSync(path.join(snapProc, '2222'), { recursive: true });
+      fs.mkdirSync(path.join(snapProc, '3333'), { recursive: true });
+      fs.writeFileSync(path.join(snapProc, '1111', 'cmdline'), '/snap/figma-linux-next/42/app/figma-linux-next\\0--enable-features=UseOzonePlatform\\0');
+      fs.writeFileSync(path.join(snapProc, '2222', 'cmdline'), 'snap\\0run\\0other-app\\0');
+      fs.writeFileSync(path.join(snapProc, '3333', 'cmdline'), '/snap/other-snap/9/bin/other\\0');
+
+      const snapReadlink = p => {
+        const s = p.replace(/\\\\/g, '/');
+        if (s.endsWith('/1111/exe')) return '/snap/figma-linux-next/42/app/figma-linux-next';
+        if (s.endsWith('/2222/exe')) return '/usr/bin/snap';
+        if (s.endsWith('/3333/exe')) return '/snap/other-snap/9/bin/other';
+        throw new Error('ENOENT');
+      };
+      const snapRealpath = p => {
+        if (p.replace(/\\\\/g, '/') === '/snap/bin/figma-linux-next') return '/usr/bin/snap';
+        throw new Error('ENOENT');
+      };
+
+      const pidsSnap = findRunningPids('/snap/bin/figma-linux-next', {
+        procDir: snapProc,
+        homeDir: fakeHome,
+        readlink: snapReadlink,
+        realpath: snapRealpath,
+        exists: p => p.replace(/\\\\/g, '/') === '/snap/bin/figma-linux-next',
+      });
+      assert.deepEqual(pidsSnap, [1111], 'snap wrapper matches /snap/figma-linux-next/* and excludes /usr/bin/snap and other snaps');
+
+      const resSnap = resolveUserDataDir('/snap/bin/figma-linux-next', {
+        procDir: snapProc,
+        homeDir: fakeHome,
+        readlink: snapReadlink,
+        realpath: snapRealpath,
+        exists: p => p.replace(/\\\\/g, '/') === '/snap/bin/figma-linux-next',
+      });
+      assert.equal(resSnap.dir, snapDir, 'snap binary/exe resolves to ~/snap/figma-linux-next/current/.config/figma-linux-next');
+      assert.equal(resSnap.source, 'snap');
+
+      // cmdline --user-data-dir= overrides install type
+      const cmdProc = path.join(workRoot, 'proc-cmd');
+      fs.mkdirSync(path.join(cmdProc, '1112'), { recursive: true });
+      fs.writeFileSync(path.join(cmdProc, '1112', 'cmdline'), '/snap/figma-linux-next/42/app/figma-linux-next\\0--user-data-dir=/tmp/from-cmdline\\0');
+      const resCmd = resolveUserDataDir('/snap/bin/figma-linux-next', {
+        procDir: cmdProc,
+        homeDir: fakeHome,
+        readlink: p => (p.replace(/\\\\/g, '/').endsWith('/1112/exe') ? '/snap/figma-linux-next/42/app/figma-linux-next' : (() => { throw new Error('ENOENT'); })()),
+        realpath: snapRealpath,
+        exists: p => p.replace(/\\\\/g, '/') === '/snap/bin/figma-linux-next',
+      });
+      assert.equal(resCmd.dir, '/tmp/from-cmdline', '--user-data-dir= in /proc/<pid>/cmdline overrides install type');
+      assert.equal(resCmd.source, 'cmdline');
+
+      // config override wins over cmdline & install type
+      const resCfg = resolveUserDataDir('/snap/bin/figma-linux-next', {
+        procDir: cmdProc,
+        homeDir: fakeHome,
+        userDataDir: '~/custom-data',
+      });
+      assert.equal(resCfg.dir, path.join(fakeHome, 'custom-data'), 'open.userDataDir wins over cmdline and install type');
+      assert.equal(resCfg.source, 'config');
+
+      // flatpak resolution
+      const resFlatpak = resolveUserDataDir('/var/lib/flatpak/exports/bin/io.github.example.FigmaNext', {
+        procDir: path.join(workRoot, 'empty-proc'),
+        homeDir: fakeHome,
+        realpath: () => '/usr/bin/bwrap',
+        exists: p => p.replace(/\\\\/g, '/').includes('flatpak'),
+      });
+      assert.equal(resFlatpak.dir, flatpakDir, 'flatpak binary resolves to ~/.var/app/<app-id>/config/figma-linux-next');
+      assert.equal(resFlatpak.source, 'flatpak');
+
+      // native resolution with and without XDG_CONFIG_HOME
+      const resXdg = resolveUserDataDir('/usr/bin/figma-linux-next', {
+        procDir: path.join(workRoot, 'empty-proc'),
+        homeDir: fakeHome,
+        xdgConfigHome: xdgRoot,
+        realpath: p => p,
+        exists: () => true,
+      });
+      assert.equal(resXdg.dir, xdgDir, 'native respects XDG_CONFIG_HOME');
+
+      // last-resort recent DevToolsActivePort (native stale vs snap recent)
+      const staleNativePort = path.join(nativeDir, 'DevToolsActivePort');
+      const freshSnapPort = path.join(snapDir, 'DevToolsActivePort');
+      fs.writeFileSync(staleNativePort, '9999\\n');
+      const oldDate = new Date(Date.now() - 5 * 24 * 3600 * 1000);
+      fs.utimesSync(staleNativePort, oldDate, oldDate);
+      fs.writeFileSync(freshSnapPort, '9222\\n');
+      const resRecent = resolveUserDataDir('unknown-wrapper', {
+        procDir: path.join(workRoot, 'empty-proc'),
+        homeDir: fakeHome,
+        pathEnv: '',
+      });
+      assert.equal(resRecent.dir, snapDir, 'last resort picks candidate with recent DevToolsActivePort');
+      assert.equal(resRecent.source, 'recent-port');
+
+      // findDevtoolsPort validates via GET /json/version and skips stale ports
+      const cdpSrv = http.createServer((req, res) => {
+        if (req.url === '/json/version') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ Browser: 'Chrome/120.0' }));
+          return;
+        }
+        res.writeHead(404); res.end();
+      });
+      await new Promise(r => cdpSrv.listen(0, '127.0.0.1', r));
+      const liveCdpPort = cdpSrv.address().port;
+      fs.writeFileSync(staleNativePort, '1\\n');
+      fs.writeFileSync(freshSnapPort, liveCdpPort + '\\n');
+      const foundPort = await findDevtoolsPort({
+        binary: 'unknown-wrapper',
+        procDir: path.join(workRoot, 'empty-proc'),
+        homeDir: fakeHome,
+        pathEnv: '',
+      });
+      assert.equal(foundPort, liveCdpPort, 'findDevtoolsPort validates port with /json/version and skips stale file');
+      cdpSrv.close();
+      const portInfoMissing = await findDevtoolsPortInfo({
+        binary: 'unknown-wrapper',
+        procDir: path.join(workRoot, 'empty-proc'),
+        homeDir: fakeHome,
+        pathEnv: '',
+        readFile: () => { throw new Error('ENOENT'); },
+      });
+      assert.equal(portInfoMissing.port, null);
+      assert.ok(
+        portInfoMissing.checked.some(p => p.includes('.config'))
+        && portInfoMissing.checked.some(p => p.includes('snap'))
+        && portInfoMissing.checked.some(p => p.includes('.var')),
+        'findDevtoolsPortInfo records all candidate DevToolsActivePort paths checked',
+      );
+    }
+
+    // 2. Duplicate view-only flow, copies.json reuse/fresh, node-id preservation, snapshot copy folder & INDEX header
+    {
+      const copiesFile = path.join(workRoot, 'copies.json');
+      assert.equal(await detectViewOnly({ send: async () => ({ result: { value: true } }) }), true);
+      assert.equal(await detectViewOnly({ send: async () => ({ result: { value: false } }) }), false);
+      assert.ok(formatCopyAge(new Date(Date.now() - 7200_000).toISOString()).includes('2h'));
+
+      let copyCounter = 0;
+      let modeScenario = 'view-only'; // 'view-only' | 'fallback-10s' | 'no-permission' | 'editable'
+      let targets = [];
+      const sentTexts = [];
+      let clientSeq = 0;
+      let statusClients = [];
+
+      const cdpHttp = http.createServer((req, res) => {
+        if (req.url === '/json/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(targets));
+          return;
+        }
+        res.writeHead(404); res.end();
+      });
+      cdpHttp.on('upgrade', (req, sock) => {
+        const key = req.headers['sec-websocket-key'];
+        const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+        sock.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + accept + '\\r\\n\\r\\n');
+        let buf = Buffer.alloc(0);
+        const sendFrame = obj => {
+          const payload = Buffer.from(JSON.stringify(obj), 'utf8');
+          const hdr = payload.length < 126
+            ? Buffer.from([0x81, payload.length])
+            : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 255]);
+          sock.write(Buffer.concat([hdr, payload]));
+        };
+        sock.on('data', chunk => {
+          buf = Buffer.concat([buf, chunk]);
+          while (buf.length >= 2) {
+            const opcode = buf[0] & 0x0f;
+            const len0 = buf[1] & 0x7f;
+            let off = 2;
+            let len = len0;
+            if (len0 === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+            const masked = (buf[1] & 0x80) !== 0;
+            const need = off + (masked ? 4 : 0) + len;
+            if (buf.length < need) return;
+            const mask = masked ? buf.subarray(off, off + 4) : null;
+            const raw = Buffer.from(buf.subarray(off + (masked ? 4 : 0), need));
+            buf = buf.subarray(need);
+            if (masked) for (let i = 0; i < raw.length; i++) raw[i] ^= mask[i % 4];
+            if (opcode === 0x08) continue;
+            let msg;
+            try { msg = JSON.parse(raw.toString('utf8')); } catch { continue; }
+            if (msg.method === 'Runtime.evaluate') {
+              const expr = String(msg.params?.expression || '');
+              let value = {};
+              if (expr.includes('document.readyState')) {
+                const targetUrl = req.url.includes('copy') ? (targets.find(t => t.id.startsWith('t-copy'))?.url || '') : (targets[0]?.url || '');
+                const targetTitle = req.url.includes('copy') ? 'Orig File (Copy) – Figma' : 'Orig File – Figma';
+                value = { ready: 'complete', hasCanvas: true, url: targetUrl, title: targetTitle };
+              } else if (expr.includes('ask-to-edit')) {
+                value = modeScenario === 'view-only';
+              } else if (expr.includes('duplicate to your drafts')) {
+                value = modeScenario === 'no-permission' ? { seen: true, available: false } : { seen: true, available: true };
+              }
+              sendFrame({ id: msg.id, result: { result: { value } } });
+            } else if (msg.method === 'Input.insertText') {
+              sentTexts.push(msg.params?.text);
+              sendFrame({ id: msg.id, result: {} });
+            } else if (msg.method === 'Input.dispatchKeyEvent') {
+              const lastText = sentTexts[sentTexts.length - 1];
+              if (msg.params?.type === 'keyUp' && msg.params?.key === 'Enter') {
+                if (lastText === 'Duplicate to your drafts' && modeScenario !== 'no-permission') {
+                  copyCounter++;
+                  const ck = 'COPYKEY' + copyCounter;
+                  targets.push({
+                    id: 't-copy-' + copyCounter,
+                    type: 'page',
+                    title: 'Orig File (Copy) – Figma',
+                    url: 'https://www.figma.com/design/' + ck + '/Orig-File-Copy',
+                    webSocketDebuggerUrl: 'ws://127.0.0.1:' + cdpPort + '/devtools/page/copy' + copyCounter,
+                  });
+                } else if (lastText === 'fig-bridge') {
+                  const isCopy = req.url.includes('copy');
+                  if (isCopy || modeScenario === 'editable') {
+                    statusClients.push({
+                      id: 'cli-' + (++clientSeq),
+                      file: isCopy ? 'Orig File (Copy)' : 'Orig File',
+                      page: 'Page 1',
+                      since: Date.now() + 10,
+                    });
+                  }
+                }
+              }
+              sendFrame({ id: msg.id, result: {} });
+            } else {
+              sendFrame({ id: msg.id, result: {} });
+            }
+          }
+        });
+      });
+      await new Promise(r => cdpHttp.listen(0, '127.0.0.1', r));
+      const cdpPort = cdpHttp.address().port;
+
+      const stubHub = {
+        role: 'leader',
+        async status() { return { role: 'leader', files: statusClients }; },
+      };
+
+      const resetTargets = (origKey = 'ORIGKEY1') => {
+        targets = [{
+          id: 't-orig',
+          type: 'page',
+          title: 'Orig File – Figma',
+          url: 'https://www.figma.com/design/' + origKey + '/Orig-File',
+          webSocketDebuggerUrl: 'ws://127.0.0.1:' + cdpPort + '/devtools/page/orig',
+        }];
+      };
+
+      const deps = {
+        skipPlatformCheck: true,
+        copiesFile,
+        viewOnlyWaitSec: 0,
+        dupWaitMs: 3000,
+        launch: async ({ url }) => {
+          if (url.includes('COPYKEY')) {
+            const m = url.match(/design\\/([^/]+)/);
+            if (!targets.some(t => t.url.includes(m[1]))) {
+              targets.push({
+                id: 't-copy-reopen-' + m[1],
+                type: 'page',
+                title: 'Orig File (Copy) – Figma',
+                url,
+                webSocketDebuggerUrl: 'ws://127.0.0.1:' + cdpPort + '/devtools/page/copy-reopen',
+              });
+            }
+          }
+          return cdpPort;
+        },
+      };
+
+      // 2a. View-only signal triggers duplication, keeps node-id, writes copies.json atomically
+      resetTargets('ORIGKEY1');
+      modeScenario = 'view-only';
+      const dup1 = await openFigmaFile(stubHub, {
+        url: 'https://www.figma.com/design/ORIGKEY1/Orig-File?node-id=10-20',
+        duplicate: 'auto',
+        _deps: deps,
+      });
+      assert.equal(dup1.duplicated, true);
+      assert.equal(dup1.reusedCopy, false);
+      assert.equal(dup1.key, 'COPYKEY1');
+      assert.ok(dup1.url.includes('COPYKEY1') && dup1.url.includes('node-id=10-20'), 'copy URL keeps original node-id');
+      const savedCopies1 = readCopies(copiesFile);
+      assert.equal(savedCopies1.ORIGKEY1.copyKey, 'COPYKEY1');
+      assert.equal(savedCopies1.ORIGKEY1.originalName, 'Orig File');
+      assert.equal(fs.readdirSync(workRoot).filter(f => f.endsWith('.tmp')).length, 0, 'copies.json atomic write leaves no .tmp');
+
+      // 2b. Reopening same original reuses copy from copies.json and reports age
+      targets = [];
+      const dupReuse = await openFigmaFile(stubHub, {
+        url: 'https://www.figma.com/design/ORIGKEY1/Orig-File?node-id=99-88',
+        duplicate: 'auto',
+        _deps: deps,
+      });
+      assert.equal(dupReuse.reusedCopy, true);
+      assert.equal(dupReuse.key, 'COPYKEY1');
+      assert.ok(dupReuse.url.includes('node-id=99-88'), 'reused copy keeps new node-id');
+      assert.ok(dupReuse.copyAge && dupReuse.copyAge.endsWith('ago'), 'reused copy returns age');
+
+      // 2c. freshCopy duplicates again and updates copies.json
+      resetTargets('ORIGKEY1');
+      const dupFresh = await openFigmaFile(stubHub, {
+        url: 'https://www.figma.com/design/ORIGKEY1/Orig-File?node-id=1-2',
+        duplicate: 'auto',
+        freshCopy: true,
+        _deps: deps,
+      });
+      assert.equal(dupFresh.reusedCopy, false);
+      assert.equal(dupFresh.key, 'COPYKEY2');
+      assert.equal(readCopies(copiesFile).ORIGKEY1.copyKey, 'COPYKEY2');
+
+      // 2d. Not detected as view-only and plugin does not connect: no copy, error suggests --duplicate
+      resetTargets('ORIGKEY2');
+      modeScenario = 'fallback-10s';
+      await assert.rejects(
+        openFigmaFile(stubHub, { url: 'https://www.figma.com/design/ORIGKEY2/Orig-File', duplicate: 'auto', _deps: deps }),
+        /--duplicate/,
+      );
+      assert.equal(readCopies(copiesFile).ORIGKEY2, undefined);
+
+      // 2e. No-permission / unavailable Duplicate command fails clearly
+      resetTargets('ORIGKEY3');
+      modeScenario = 'no-permission';
+      await assert.rejects(
+        openFigmaFile(stubHub, { url: 'https://www.figma.com/design/ORIGKEY3/Orig-File', duplicate: true, _deps: deps }),
+        /Duplicate to your drafts.*unavailable/i,
+      );
+
+      // 2e2. duplicate: false & devMode: true never duplicate even if view-only
+      resetTargets('ORIGKEY1');
+      modeScenario = 'editable';
+      const noDup = await openFigmaFile(stubHub, { url: 'https://www.figma.com/design/ORIGKEY1/Orig-File', duplicate: false, _deps: deps });
+      assert.equal(noDup.duplicated, false);
+      assert.equal(noDup.key, 'ORIGKEY1');
+      const devModeNoDup = await openFigmaFile(stubHub, { url: 'https://www.figma.com/design/ORIGKEY1/Orig-File', duplicate: 'auto', devMode: true, _deps: deps });
+      assert.equal(devModeNoDup.duplicated, false);
+      assert.equal(devModeNoDup.key, 'ORIGKEY1');
+
+      // 2f. Snapshot for a recorded copy shares original folder and puts original link/key in INDEX.md
+      const copyProj = path.join(workRoot, 'copy-proj');
+      fs.mkdirSync(copyProj, { recursive: true });
+      const snapCopiesFile = path.join(workRoot, 'snap-copies.json');
+      recordCopy('ORIGSNAP1', {
+        copyKey: 'COPYSNAP1',
+        copyUrl: 'https://www.figma.com/design/COPYSNAP1/Checkout-Flow-Copy',
+        createdAt: new Date().toISOString(),
+        originalName: 'Checkout Flow',
+      }, snapCopiesFile);
+      assert.ok(findRecordedCopy('Checkout Flow (Copy)', '', snapCopiesFile)?.originalKey === 'ORIGSNAP1');
+      const copySnapHub = {
+        async call(cmd, args) {
+          if (cmd === 'info') return { value: { file: 'Checkout Flow (Copy)' }, client: { id: 'c-copy', fileKey: '' } };
+          if (cmd === 'snapshot_list') return { value: [{ id: 'p1', name: 'App', sections: [], screens: [] }] };
+          if (cmd === 'get_tokens') return { value: { collections: [], styles: { color: [], text: [], effect: [] } } };
+          if (cmd === 'resolve_tokens') return { value: { styles: [], vars: [] } };
+          throw new Error('unexpected cmd ' + cmd);
+        },
+      };
+      const copySnapRes = await snapshot(copySnapHub, { root: copyProj, copiesFile: snapCopiesFile });
+      assert.equal(path.basename(copySnapRes.dir), 'checkout-flow', 'copy snapshot uses original folder name');
+      const copyIdx = fs.readFileSync(path.join(copySnapRes.dir, 'INDEX.md'), 'utf8');
+      assert.ok(copyIdx.includes('ORIGSNAP1') && copyIdx.includes('https://www.figma.com/design/ORIGSNAP1'), 'INDEX.md header includes original key and link');
+
+      cdpHttp.close();
+    }
+
+    // 3. Old leader detection, graceful idle hand-off between two Hubs in one process, and installer /health check
+    {
+      assert.equal(compareVersions('0.6.0', '0.7.0'), -1);
+      assert.equal(compareVersions('0.10.0', '0.7.0'), 1);
+      assert.equal(compareVersions('v0.7.0', '0.7.0'), 0);
+
+      // 3a. Old leader warning & idle hand-off
+      const oldLeader = new Hub({ version: '0.6.0', port: ${portHandoff} });
+      await oldLeader.start();
+      assert.equal(oldLeader.role, 'leader');
+
+      const newFollower = new Hub({ version: '0.7.0', port: ${portHandoff} });
+      await newFollower.start();
+      assert.equal(newFollower.role, 'follower');
+      assert.ok(newFollower.staleLeaderNote().includes('leader is v0.6.0, this session is v0.7.0; close old Claude Code sessions'));
+
+      const fTools = buildTools(newFollower);
+      const statusRes = await fTools.find(t => t.name === 'status').run({});
+      assert.ok(statusRes.content[0].text.includes('leader is v0.6.0, this session is v0.7.0; close old Claude Code sessions'), 'status reports old leader warning');
+
+      // After serving status, oldLeader steps down cleanly
+      for (let i = 0; i < 40 && oldLeader.role === 'leader'; i++) await sleep(20);
+      assert.equal(oldLeader.role, 'follower', 'old leader becomes follower once idle');
+
+      // On next call, newFollower gets connection error and takes over via existing takeover path
+      const nextStatus = await fTools.find(t => t.name === 'status').run({});
+      assert.equal(newFollower.role, 'leader', 'newer follower takes over on next connection error');
+      assert.ok(nextStatus.content[0].text.includes('role: leader'));
+
+      // Newer leader ignores older follower
+      const oldJoiner = new Hub({ version: '0.6.0', port: ${portHandoff} });
+      await oldJoiner.start();
+      assert.equal(oldJoiner.role, 'follower');
+      await oldJoiner.status();
+      await sleep(50);
+      assert.equal(newFollower.role, 'leader', 'newer leader does not step down for older follower');
+
+      oldJoiner.stop();
+      oldLeader.stop();
+      newFollower.stop();
+
+      // 3b. Leader with an in-flight job waits until idle before stepping down
+      const busyLeader = new Hub({ version: '0.6.0', port: ${portHandoffBusy} });
+      await busyLeader.start();
+      const pollReq = http.request({
+        host: '127.0.0.1',
+        port: ${portHandoffBusy},
+        method: 'GET',
+        path: '/next?client=busy-c1&file=BusyFile&page=P1&v=1',
+        headers: { 'X-Fig-Bridge-Secret': config.secret },
+      });
+      const jobPromise = new Promise(resolve => {
+        pollReq.on('response', res => {
+          const chunks = [];
+          res.on('data', c => chunks.push(c));
+          res.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))));
+        });
+      });
+      pollReq.end();
+      await sleep(80);
+
+      const inflightCall = busyLeader.call('get_tree', { nodeId: '1:1' });
+      const job = await jobPromise;
+      assert.equal(busyLeader.pending.size, 1);
+
+      const newer = new Hub({ version: '0.7.0', port: ${portHandoffBusy} });
+      await newer.start();
+      // Tool error on newer follower while busyLeader is still older includes the warning
+      const newerTools = buildTools(newer);
+      await assert.rejects(
+        newerTools.find(t => t.name === 'get_tree').run({ nodeId: '1:1', file: 'MissingFile' }),
+        /leader is v0\.6\.0, this session is v0\.7\.0; close old Claude Code sessions/,
+      );
+      await sleep(60);
+      assert.equal(busyLeader.role, 'leader', 'leader stays active while a job is in flight');
+
+      await fetch(busyLeader.base + '/result?id=' + job.id + '&kind=json', {
+        method: 'POST',
+        headers: { 'X-Fig-Bridge-Secret': config.secret },
+        body: JSON.stringify({ id: '1:1', name: 'Root', type: 'FRAME' }),
+      });
+      await inflightCall;
+      for (let i = 0; i < 40 && busyLeader.role === 'leader'; i++) await sleep(20);
+      assert.equal(busyLeader.role, 'follower', 'leader steps down once in-flight job completes');
+      await newer.status();
+      assert.equal(newer.role, 'leader');
+      busyLeader.stop();
+      newer.stop();
+
+      // 3c. Installer check-running.mjs against mock /health
+      const hSrv = http.createServer((req, res) => {
+        if (req.url === '/health') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ name: 'fig-bridge', version: '0.6.0' }));
+          return;
+        }
+        res.writeHead(404); res.end();
+      });
+      await new Promise(r => hSrv.listen(${portHealthChk}, '127.0.0.1', r));
+      const chkOut = await new Promise(resolve => {
+        const c = spawn('node', [${JSON.stringify(path.join(root, 'scripts/check-running.mjs'))}], {
+          env: { ...process.env, FIG_BRIDGE_HOME: path.join(workRoot, 'chk-home'), FIG_BRIDGE_PORT: String(${portHealthChk}) },
+        });
+        let out = '';
+        c.stdout.on('data', d => out += d);
+        c.on('close', code => resolve({ code, out }));
+      });
+      assert.equal(chkOut.code, 0);
+      assert.ok(chkOut.out.includes('fig-bridge v0.6.0') && chkOut.out.includes('Restart'), 'installer health check warns when fig-bridge is running');
+      hSrv.close();
+    }
+
+    // 4. Multi-link grouping, continue-on-error, and clientId snapshot targeting for same-name files
+    {
+      const grouped = groupOpenUrls([
+        'https://www.figma.com/design/K1/App?node-id=1-1',
+        'https://www.figma.com/proto/K1/App?node-id=2-2',
+        'https://www.figma.com/board/B1/Jam',
+        'https://www.figma.com/file/K2/Other?node-id=3-3',
+      ]);
+      assert.equal(grouped.groups.length, 2);
+      assert.equal(grouped.groups[0].key, 'K1');
+      assert.equal(grouped.groups[0].urls.length, 2);
+      assert.equal(grouped.groups[1].key, 'K2');
+      assert.equal(grouped.invalid.length, 1);
+
+      const openedKeys = [];
+      const snapClients = [];
+      const batch = await openFigmaFiles(
+        { role: 'leader' },
+        [
+          'https://www.figma.com/design/KA/AppA?node-id=1-1',
+          'https://www.figma.com/design/KA/AppA?node-id=1-2',
+          'https://www.figma.com/design/KB/AppB',
+          'https://www.figma.com/design/KC/AppC',
+        ],
+        {
+          skipPlatformCheck: true,
+          snapshotOpts: { root: workRoot },
+          openOne: async (_hub, { url }) => {
+            openedKeys.push(url);
+            if (url.includes('/KB/')) throw new Error('no copy permission');
+            if (url.includes('/KC/')) return { file: 'App C (Copy)', clientId: 'cid-c', url: 'https://www.figma.com/design/COPYC/App-C-Copy', duplicated: true };
+            return { file: 'App A', clientId: 'cid-a', url };
+          },
+          runSnapshot: async (_hub, opts) => {
+            snapClients.push(opts.clientId);
+            return { dir: path.join(workRoot, opts.clientId), ms: 10, total: 1, created: 1, updated: 0, unchanged: 0, removed: 0 };
+          },
+        },
+      );
+      assert.equal(openedKeys.length, 3, 'duplicate links for same key opened only once');
+      assert.equal(batch.ok, false, 'batch reports ok=false when one file failed');
+      assert.equal(batch.results.length, 3);
+      assert.equal(batch.results[0].ok, true);
+      assert.equal(batch.results[1].ok, false);
+      assert.equal(batch.results[2].ok, true);
+      assert.deepEqual(snapClients, ['cid-a', 'cid-c'], 'snapshot targets connected clientId per file and continues after error');
+
+      // Two connected clients with the exact same file name targeted cleanly by clientId
+      const sameNameHub = new Hub({ port: await (async () => {
+        const net = await import('node:net');
+        return new Promise(r => { const s = net.default.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+      })() });
+      await sameNameHub.start();
+      const c1 = sameNameHub.clientFor(new URL(sameNameHub.base + '/next?client=tab1&file=SameName&page=P1&v=1'));
+      const c2 = sameNameHub.clientFor(new URL(sameNameHub.base + '/next?client=tab2&file=SameName&page=P1&v=1'));
+      c1.lastSeen = Date.now();
+      c2.lastSeen = Date.now();
+      // Dispatching with clientId picks tab2 even though two files are named SameName
+      let gotCmdOn2 = null;
+      c2.waiter = () => {
+        const j = c2.queue.shift();
+        if (!j) return;
+        gotCmdOn2 = j;
+        const p = sameNameHub.pending.get(j.id);
+        sameNameHub.pending.delete(j.id);
+        p.resolve({ file: 'SameName', page: 'P1', editorType: 'figma' });
+      };
+      const infoRes = await sameNameHub.call('info', {}, 'SameName', { clientId: 'tab2' });
+      assert.equal(gotCmdOn2?.cmd, 'info');
+      assert.equal(infoRes.client.id, 'tab2', 'clientId avoids collision when two files have the same name');
+      sameNameHub.stop();
+    }
+
+    console.log('BRIEF12_OK');
+    process.exit(0);
+  `;
+  const c = spawn('node', ['--input-type=module', '-e', brief12Script], {
+    env: { ...env, FIG_BRIDGE_HOME: path.join(tmp, 'brief12-home') },
+    cwd: proj,
+  });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+const brief12Ok = brief12Check.code === 0 && brief12Check.out.includes('BRIEF12_OK');
+ok(brief12Ok, `snap/flatpak userDataDir, view-only duplicate & copies.json, version hand-off, and multi-link open${brief12Ok ? '' : `: ${brief12Check.err || brief12Check.out}`}`);
+
+// CLI multi-link open flags & error validation
+const cliOpenMultiBad = await runNode('server/cli.mjs', ['open', 'https://www.figma.com/board/B1/Jam', 'https://www.figma.com/board/B2/Jam']);
+ok(cliOpenMultiBad.code !== 0 && cliOpenMultiBad.err.includes('/board/'), 'CLI open rejects when all URLs are unsupported');
+const cliOpenMultiFileFlag = await runNode('server/cli.mjs', ['open', '--file', 'Foo', 'https://www.figma.com/design/A1/One', 'https://www.figma.com/design/A2/Two']);
+ok(cliOpenMultiFileFlag.code !== 0 && cliOpenMultiFileFlag.err.includes('--file'), 'CLI open rejects --file with multiple URLs');
+const cliOpenDupFlagsHelp = await runNode('server/cli.mjs', ['--help']);
+ok(
+  cliOpenDupFlagsHelp.code === 0
+  && cliOpenDupFlagsHelp.out.includes('--duplicate')
+  && cliOpenDupFlagsHelp.out.includes('--no-duplicate')
+  && cliOpenDupFlagsHelp.out.includes('--fresh-copy'),
+  'CLI --help documents --duplicate, --no-duplicate, and --fresh-copy',
+);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures ? `\n${failures} failure(s)` : '\nall tests passed');
