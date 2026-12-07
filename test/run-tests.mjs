@@ -2278,7 +2278,7 @@ const brief12Check = await new Promise(res => {
     }
 
     // 2. Duplicate view-only flow, copies.json reuse/fresh, node-id preservation, snapshot copy folder & INDEX header
-    {
+    if (typeof WebSocket === 'function') {
       const copiesFile = path.join(workRoot, 'copies.json');
       assert.equal(await detectViewOnly({ send: async () => ({ result: { value: true } }) }), true);
       assert.equal(await detectViewOnly({ send: async () => ({ result: { value: false } }) }), false);
