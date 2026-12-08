@@ -22,6 +22,7 @@
     "args": [],
     "timeoutSec": 90,
     "userDataDir": null,
-    "duplicate": "auto"
+    "duplicate": "auto",
+    "duplicateTeam": null
   }
 }

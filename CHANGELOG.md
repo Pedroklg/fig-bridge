@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- `open.duplicateTeam` (`FIG_BRIDGE_OPEN_DUPLICATE_TEAM`): the team to pick when Figma asks where to put a duplicate and lists several.
+
+### Fixed
+- Duplicating a view-only file no longer times out when Figma asks "Where do you want your duplicate?" (accounts in a team or plan). `open` picks the only destination, or the one in `open.duplicateTeam`, including a second level such as drafts or a project. With several teams and no setting, it closes the dialog and fails with the destination names. On failure the dialog is closed, and the error now says which dialog and options were on screen.
+
 ## [0.7.1] - 2026-12-08
 
 Upgrading: run the installer again. With the figma-linux-next snap, the plugin moves to `~/fig-bridge-plugin/`: remove the old plugin under Plugins → Development → Manage plugins in development and import the manifest path the installer prints.

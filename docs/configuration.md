@@ -58,6 +58,7 @@ Because these variables locate the files themselves, set them in your shell or M
 | `open.timeoutSec` | `FIG_BRIDGE_OPEN_TIMEOUT_SEC` | `90` | Seconds to wait for the Figma file tab and editor canvas to load before starting the plugin (`> 0`). |
 | `open.userDataDir` | `FIG_BRIDGE_FIGMA_USER_DATA_DIR` | `null` | Override `figma-linux-next` user data directory (auto-detected for snap, flatpak, and native installs when `null`). |
 | `open.duplicate` | `FIG_BRIDGE_OPEN_DUPLICATE` | `"auto"` | Duplicate view-only files to drafts (`"auto"` = only when view-only and `devMode` is unset, `true` = always work on a copy, `false` = never). |
+| `open.duplicateTeam` | `FIG_BRIDGE_OPEN_DUPLICATE_TEAM` | `null` | Team to pick when Figma asks "Where do you want your duplicate?" and lists several teams. Matched by name, ignoring case (exact name first, then a unique partial match). With a single destination it is picked automatically. |
 
 ## Secrets (`.env`)
 

@@ -30,7 +30,7 @@ function readEnvFile(file) {
 
 const TOP_KEYS = new Set(['$comment', 'port', 'host', 'out', 'timeoutMs', 'maxText', 'previewMax', 'dedupe', 'restCacheHours', 'snapshot', 'open']);
 const SNAPSHOT_KEYS = new Set(['scale', 'cssDepth', 'limit', 'screenTypes', 'componentMinSize', 'skipPages', 'pluginWaitSec']);
-const OPEN_KEYS = new Set(['app', 'args', 'timeoutSec', 'userDataDir', 'duplicate']);
+const OPEN_KEYS = new Set(['app', 'args', 'timeoutSec', 'userDataDir', 'duplicate', 'duplicateTeam']);
 
 function readConfigFile(file) {
   if (!fs.existsSync(file)) return {};
@@ -199,6 +199,7 @@ export const config = {
   openTimeoutSec: resolve('open.timeoutSec', 'FIG_BRIDGE_OPEN_TIMEOUT_SEC', 90, numRule({ gt: 0 })),
   figmaUserDataDir: resolve('open.userDataDir', 'FIG_BRIDGE_FIGMA_USER_DATA_DIR', null, optionalStrRule),
   openDuplicate: resolve('open.duplicate', 'FIG_BRIDGE_OPEN_DUPLICATE', 'auto', duplicateRule),
+  openDuplicateTeam: resolve('open.duplicateTeam', 'FIG_BRIDGE_OPEN_DUPLICATE_TEAM', null, optionalStrRule),
   secret: resolveSecret('FIG_BRIDGE_SECRET'),
   figmaToken: resolveSecret('FIGMA_TOKEN'),
 };
