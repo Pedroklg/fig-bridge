@@ -83,7 +83,7 @@ O Claude Code roda no Linux do WSL e o Figma Desktop roda no Windows. O WSL2 enc
    cd fig-bridge
    bash scripts/install.sh --with-compare
    ```
-2. O [figma-linux-next](https://github.com/arximus88/figma-linux-next) é um cliente da comunidade, sem suporte do Figma; use por sua conta. Importe o plugin por `~/.fig-bridge/plugin/manifest.json` se o seu cliente aceitar plugins de desenvolvimento.
+2. O [figma-linux-next](https://github.com/arximus88/figma-linux-next) é um cliente da comunidade, sem suporte do Figma; use por sua conta. Importe o manifest que o instalador imprime. No snap ele fica em `~/fig-bridge-plugin/manifest.json`, porque o snap não lê pastas ocultas como `~/.fig-bridge`; nos outros casos, em `~/.fig-bridge/plugin/manifest.json`.
 
 Com o `figma-linux-next` no Linux (e Node.js 22+), você também pode abrir um link do Figma e iniciar o plugin automaticamente via CLI (`node ~/.fig-bridge/server/cli.mjs open <url> [--snapshot]`) ou pela tool `open_file` no Claude Code — veja [docs/open.md](../open.md) para requisitos, opções (`--restart`, `--dev-mode`), notas de segurança e dicas para WSL.
 
@@ -161,7 +161,7 @@ Para editar o token à mão, abra o `.env`. Nunca coloque `.env` ou `config.json
   claude mcp remove fig-bridge -s user
   rm -rf ~/.fig-bridge ~/.claude/skills/fig-bridge ~/.claude/skills/figma-snapshot
   ```
-  No Figma, remova o plugin em **Plugins → Manage plugins → Development**.
+  Se o instalador montou o plugin fora de `~/.fig-bridge` (snap ou `--plugin-dir`), apague essa pasta também, por exemplo `rm -rf ~/fig-bridge-plugin`. No Figma, remova o plugin em **Plugins → Manage plugins → Development**.
 
 ## Problemas comuns
 

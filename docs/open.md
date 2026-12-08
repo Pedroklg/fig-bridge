@@ -11,7 +11,7 @@ On Windows and macOS, open the link in Figma Desktop and run the plugin manually
 - **Linux** (native Linux or WSL) with [figma-linux-next](https://github.com/arximus88/figma-linux-next) installed (community client, not supported by Figma; native, snap, and flatpak installs are supported).
 - **Node.js 22 or newer** (uses the built-in `WebSocket` client).
 - **Logged in once:** open `figma-linux-next` manually and sign in to your Figma account. Login is never automated; if `figma-linux-next` shows the `/login` page, `open` stops and asks you to log in first.
-- **Plugin imported once:** import `fig-bridge` from the Linux manifest path (`/home/<user>/.fig-bridge/plugin/manifest.json`) via **Plugins → Development → Import plugin from manifest…**.
+- **Plugin imported once:** import `fig-bridge` from the Linux manifest path the installer prints (`~/.fig-bridge/plugin/manifest.json`, or `~/fig-bridge-plugin/manifest.json` for the snap) via **Plugins → Development → Import plugin from manifest…**.
 
 ## Usage
 
