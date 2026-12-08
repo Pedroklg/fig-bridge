@@ -485,21 +485,28 @@ async function dispatchKey(cdp, key, code, vk, modifiers = 0) {
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }
 
-export async function detectViewOnly(cdp) {
-  const res = await cdp.send('Runtime.evaluate', {
-    expression: `(() => {
-      if (document.querySelector('[data-testid*="view-only" i], [data-testid*="view_only" i], [data-testid*="request-edit" i], [data-testid*="ask-to-edit" i]')) return true;
-      const re = /^(?:view only|can view|ask to edit|request edit access|somente visualiza[cç][aã]o|somente leitura|pedir acesso para editar|solicitar edi[cç][aã]o|s[oó]lo lectura|solo lectura)$/i;
-      for (const el of document.querySelectorAll('button, [role="button"], [aria-label]')) {
-        const aria = (el.getAttribute('aria-label') || '').trim();
-        const text = (el.textContent || '').trim();
-        if ((aria && aria.length <= 40 && re.test(aria)) || (text && text.length <= 40 && re.test(text))) return true;
-      }
-      return false;
-    })()`,
-    returnByValue: true,
-  });
-  return Boolean(res?.result?.value);
+// 'view' or 'edit' once the toolbar shows either; '' while the editor UI is still loading
+const VIEW_ONLY_PROBE = `(() => {
+  if (document.querySelector('[data-testid*="view-only" i], [data-testid*="view_only" i], [data-testid*="request-edit" i], [data-testid*="ask-to-edit" i]')) return 'view';
+  const re = /^(?:view only|can view|ask to edit|request edit access|get admin access|request sent|somente visualiza[cç][aã]o|somente leitura|pedir acesso para editar|solicitar edi[cç][aã]o|s[oó]lo lectura|solo lectura)$/i;
+  for (const el of document.querySelectorAll('button, [role="button"], [aria-label]')) {
+    const aria = (el.getAttribute('aria-label') || '').trim();
+    const text = (el.textContent || '').trim();
+    if ((aria && aria.length <= 40 && re.test(aria)) || (text && text.length <= 40 && re.test(text))) return 'view';
+  }
+  if (document.querySelector('[data-testid="Rectangle-tool"], [data-testid="Pen-tool"], [data-testid="Frame-tool"]')) return 'edit';
+  return '';
+})()`;
+
+export async function detectViewOnly(cdp, { waitMs = 10_000, intervalMs = 250 } = {}) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const res = await cdp.send('Runtime.evaluate', { expression: VIEW_ONLY_PROBE, returnByValue: true });
+    const state = res?.result?.value;
+    if (state === 'view') return true;
+    if (state === 'edit' || Date.now() >= deadline) return false;
+    await sleep(intervalMs);
+  }
 }
 
 const FILE_KEY_RE = /figma\.com\/(?:design|file)\/([A-Za-z0-9]+)(?:[/?#]|$)/;
@@ -794,7 +801,7 @@ export async function openFigmaFile(hub, {
     let viewOnly = false;
     let startedAt = 0;
     try {
-      viewOnly = await detectViewOnly(cdp);
+      viewOnly = await detectViewOnly(cdp, _deps.viewOnlyProbe);
       if (!viewOnly) {
         startedAt = await runQuickActions(cdp, pluginName);
         await dispatchKey(cdp, 'Enter', 'Enter', 13);
@@ -807,7 +814,15 @@ export async function openFigmaFile(hub, {
       const client = await waitClient(hub, title, viewOnlyWaitSec, onTick, startedAt, { excludeIds: knownClientIds });
       return { file: client.file, clientId: client.id, title, url: parsed.url, key: parsed.key, duplicated: false, reusedCopy: false, copyAge: null, converted: parsed.converted };
     } catch {
-      // never duplicate an editable file just because the plugin was slow
+      // the view-only toolbar can render after the first check; never duplicate an editable file just because the plugin was slow
+      const again = await waitForFileTarget({ port, key: parsed.key, timeoutMs, fetchJson: fj, connectCdp: cdpConnect });
+      let lateViewOnly = false;
+      try {
+        lateViewOnly = await detectViewOnly(again.cdp, _deps.viewOnlyProbe);
+      } finally {
+        again.cdp.close();
+      }
+      if (lateViewOnly) return duplicateAndConnect(title);
       try {
         const { client, title: t } = await runPluginWithRetries({ hub, port, key: parsed.key, devMode, pluginName, onTick, excludeIds: knownClientIds, _deps });
         return { file: client.file, clientId: client.id, title: t, url: parsed.url, key: parsed.key, duplicated: false, reusedCopy: false, copyAge: null, converted: parsed.converted };

@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `config.example.json` lists every setting with its default. The installer still creates `~/.fig-bridge/config.json` as `{}`.
 
 ### Fixed
+- `open` / `open_file` with `duplicate: "auto"` now duplicates view-only files whose "Ask to edit" button renders after the canvas. Detection waits up to 10 s for a viewer marker or the editing tools, checks again if the plugin does not connect, and also recognizes "Get admin access" and "Request sent". Editable files are still never duplicated.
 - The plugin now runs in the figma-linux-next snap. The snap cannot read hidden folders in your home, so Figma failed with `Unable to load code` when loading `~/.fig-bridge/plugin`. When the snap is installed, `install.sh` builds the plugin in `~/fig-bridge-plugin/` and prints that manifest path. New `--plugin-dir <path>` option; with the snap, a path inside a hidden folder is refused. After upgrading, remove the old plugin in Figma and import the new manifest.
 
 ## [0.7.0] - 2026-12-07
