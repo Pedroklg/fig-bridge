@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-08
+
 ### Added
 - `open.duplicateTeam` (`FIG_BRIDGE_OPEN_DUPLICATE_TEAM`): the team to pick when Figma asks where to put a duplicate and lists several.
 
