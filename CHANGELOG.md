@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-08
+
+### Fixed
+- Duplicating a view-only file while a Figma side panel was open, such as Comments, failed: fig-bridge took the panel for the "Where do you want your duplicate?" dialog and listed its comment buttons as destinations. It now finds the dialog by its title text, uses that title, and only offers buttons from that dialog, never from a side panel. After a pick, a later level is accepted only if it is a new dialog or one whose title changed. When no duplicate dialog appears, the error says so and names the other open panels.
+
 ## [0.7.2] - 2026-12-08
 
 ### Added

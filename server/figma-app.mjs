@@ -641,33 +641,68 @@ export async function openAndRunPlugin({ port, key, pluginName = 'fig-bridge', d
 
 const DUP_DIALOG_TITLE_RE = /where do you want your duplicate/i;
 
-// visible modal after "Duplicate to your drafts": { title, match, options: [{ label, x, y }], cancel }
-const DUP_DIALOG_PROBE = `(() => {
+const DUP_DIALOG_SEL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+const DUP_CLICKABLE_SEL = 'button, [role="button"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="radio"], [role="link"], a[href], [tabindex]:not([tabindex="-1"])';
+
+// mark: remember open dialogs, so a later picker level only accepts a dialog that is new or retitled
+// otherwise: { found: true, title, options: [{ label, x, y }], cancel } or { found: false, visible: [panel names] }
+export const dupDialogProbe = ({ mark = false, allowNew = false } = {}) => `(() => {
+  const re = ${DUP_DIALOG_TITLE_RE};
+  const sel = '${DUP_DIALOG_SEL}';
+  const clickable = ${JSON.stringify(DUP_CLICKABLE_SEL)};
   const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const text = el => (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
   const label = el => text(el) || (el.getAttribute('aria-label') || '').trim();
   const center = el => { const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; };
-  const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(vis);
-  const dlg = dialogs.find(d => ${DUP_DIALOG_TITLE_RE}.test(text(d))) || dialogs[dialogs.length - 1];
-  if (!dlg) return null;
-  const heading = dlg.querySelector('h1, h2, h3, [role="heading"]');
-  const title = heading ? text(heading) : text(dlg).slice(0, 80);
+  const firstHeading = el => { const h = el.querySelector('h1, h2, h3, h4, [role="heading"]'); return h ? text(h) : ''; };
+  const sidePanel = d => /^(comments|coment[aá]rios|layers|camadas|assets|recursos|properties|propriedades|design|prototype|protótipo|inspect|dev mode)$/i.test((d.getAttribute('aria-label') || '').trim());
+  const dialogs = [...document.querySelectorAll(sel)].filter(vis);
+  const seen = window.__figBridgeDupSeen || (window.__figBridgeDupSeen = new WeakMap());
+  if (${mark}) { for (const d of dialogs) seen.set(d, firstHeading(d)); return null; }
+
+  let heading = null;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (re.test(n.nodeValue || '') && n.parentElement && vis(n.parentElement)) { heading = n.parentElement; break; }
+  }
+  let dlg = heading ? heading.closest(sel) : null;
+  let title = heading ? text(heading) : '';
+  if (!heading && ${allowNew}) {
+    // a wrapper around an already-open panel is not a new dialog, even if its first heading changed
+    const fresh = dialogs.filter(d => !sidePanel(d) && (!seen.has(d) || seen.get(d) !== firstHeading(d))
+      && !dialogs.some(o => o !== d && d.contains(o) && seen.has(o)));
+    dlg = fresh.find(d => !fresh.some(o => o !== d && d.contains(o))) || null;
+    title = dlg ? firstHeading(dlg) || text(dlg).slice(0, 80) : '';
+  }
+  if (!heading && !dlg) {
+    return { found: false, visible: dialogs.map(d => (d.getAttribute('aria-label') || firstHeading(d)).slice(0, 60)).filter(Boolean) };
+  }
+
+  const isCancel = el => /^(cancel|cancelar)$/i.test(label(el));
   const isClose = t => /^(cancel|close|back|done|cancelar|fechar|voltar)$/i.test(t);
-  const cands = [...dlg.querySelectorAll('button, [role="button"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="radio"], [role="link"], a[href], [tabindex]:not([tabindex="-1"])')].filter(vis);
+  // the modal box is the smallest ancestor of the title that holds a Cancel button, never wider than its dialog
+  let box = heading || dlg;
+  if (heading) {
+    while (box !== dlg && box.parentElement && ![...box.querySelectorAll(clickable)].some(isCancel)) box = box.parentElement;
+    if (![...box.querySelectorAll(clickable)].some(isCancel)) box = dlg || heading.parentElement;
+  }
+  // clickables inside another dialog (Comments, Layers, ...) belong to a side panel
+  const cands = [...box.querySelectorAll(clickable)].filter(el => vis(el) && el.closest(sel) === dlg);
   let opts = cands.filter(el => label(el) && !isClose(label(el)) && label(el) !== title && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
   opts = opts.filter(el => opts.filter(o => o !== el && el.contains(o)).length < 2);
   opts = opts.filter(el => !opts.some(o => o !== el && o.contains(el)));
-  const seen = new Set();
+  const labels = new Set();
   const options = [];
-  for (const el of opts) { const l = label(el); if (!seen.has(l)) { seen.add(l); options.push({ label: l, ...center(el) }); } }
-  const cancelEl = cands.find(el => /^(cancel|cancelar)$/i.test(label(el)));
-  return { title, match: ${DUP_DIALOG_TITLE_RE}.test(text(dlg)), options, cancel: cancelEl ? center(cancelEl) : null };
+  for (const el of opts) { const l = label(el); if (!labels.has(l)) { labels.add(l); options.push({ label: l, ...center(el) }); } }
+  const cancelEl = cands.find(isCancel);
+  return { found: true, title, options, cancel: cancelEl ? center(cancelEl) : null };
 })()`;
 
-async function probeDupDialog(cdp) {
-  const res = await cdp.send('Runtime.evaluate', { expression: DUP_DIALOG_PROBE, returnByValue: true }).catch(() => null);
+async function probeDupDialog(cdp, allowNew = false) {
+  const res = await cdp.send('Runtime.evaluate', { expression: dupDialogProbe({ allowNew }), returnByValue: true }).catch(() => null);
   const v = res?.result?.value;
-  return v && Array.isArray(v.options) ? v : null;
+  if (v?.found === false) return { found: false, visible: Array.isArray(v.visible) ? v.visible : [] };
+  return v?.found && Array.isArray(v.options) ? v : null;
 }
 
 async function clickAt(cdp, { x, y }) {
@@ -676,12 +711,12 @@ async function clickAt(cdp, { x, y }) {
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
 }
 
-async function closeDupDialog(cdp) {
+async function closeDupDialog(cdp, allowNew) {
   try {
-    if (!await probeDupDialog(cdp)) return;
+    if (!(await probeDupDialog(cdp, allowNew))?.found) return;
     await dispatchKey(cdp, 'Escape', 'Escape', 27);
     await sleep(300);
-    const still = await probeDupDialog(cdp);
+    const still = await probeDupDialog(cdp, allowNew);
     if (still?.cancel) await clickAt(cdp, still.cancel);
   } catch {}
 }
@@ -734,6 +769,7 @@ async function duplicateInQuickActions({ port, key, title, timeoutMs, dupWaitMs 
     const waitMs = Math.min(timeoutMs, dupWaitMs);
     const deadline = Date.now() + waitMs;
     let seen = null;
+    let otherPanels = [];
     let lastSig = '';
     const picked = [];
     while (Date.now() < deadline) {
@@ -748,33 +784,34 @@ async function duplicateInQuickActions({ port, key, title, timeoutMs, dupWaitMs 
         }
       }
 
-      const dlg = await probeDupDialog(cdp);
-      if (dlg) seen = dlg;
-      // a later level (drafts/project) may have another title, so only the first needs the picker title
-      if (dlg && (dlg.match || picked.length)) {
+      const dlg = await probeDupDialog(cdp, picked.length > 0);
+      if (dlg?.found === false) otherPanels = dlg.visible;
+      else if (dlg) {
+        seen = dlg;
         const labels = dlg.options.map(o => o.label);
         const sig = `${dlg.title}\n${labels.join('\n')}`;
         if (sig !== lastSig) {
           lastSig = sig;
           const pick = chooseDuplicateDestination(dlg.options, team, picked.length);
           if (!pick) {
-            await closeDupDialog(cdp);
+            await closeDupDialog(cdp, picked.length > 0);
             const why = team && !picked.length
               ? `open.duplicateTeam ${JSON.stringify(team)} matches none of the destinations Figma offers in "${dlg.title}": ${quoteList(labels)}`
               : `Figma asks "${dlg.title}" and offers ${labels.length ? `several destinations: ${quoteList(labels)}` : 'no destination fig-bridge can click'}`;
             throw new Error(`cannot duplicate "${name}": ${why}. Set open.duplicateTeam in ~/.fig-bridge/config.json (or FIG_BRIDGE_OPEN_DUPLICATE_TEAM) to one of these names and run open again.`);
           }
           picked.push(pick.label);
+          await cdp.send('Runtime.evaluate', { expression: dupDialogProbe({ mark: true }) }).catch(() => {});
           await clickAt(cdp, pick);
         }
       }
       await sleep(400);
     }
 
-    if (seen) await closeDupDialog(cdp);
+    if (seen) await closeDupDialog(cdp, picked.length > 0);
     const onScreen = seen
       ? `last dialog seen: "${seen.title}" with options ${quoteList(seen.options.map(o => o.label)) || 'none'}${picked.length ? `; picked ${quoteList(picked)}` : ''}`
-      : 'no dialog was seen after "Duplicate to your drafts"';
+      : `no "Where do you want your duplicate?" dialog was seen after "Duplicate to your drafts"${otherPanels.length ? `; other open panels: ${quoteList(otherPanels)}` : ''}`;
     throw new Error(`cannot duplicate "${name}": no copy tab appeared within ${Math.round(waitMs / 1000)}s (${onScreen})`);
   } finally {
     cdp.close();

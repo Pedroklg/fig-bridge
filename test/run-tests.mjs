@@ -2167,6 +2167,7 @@ const brief12Check = await new Promise(res => {
       detectViewOnly, findDevtoolsPort, findDevtoolsPortInfo, findRunningPids, formatCopyAge,
       groupOpenUrls, openFigmaFile, openFigmaFiles, resolveUserDataDir,
     } from ${JSON.stringify(new URL('../server/figma-app.mjs', import.meta.url).href)};
+    import { h, fakePage } from ${JSON.stringify(new URL('./fake-dom.mjs', import.meta.url).href)};
     import { readCopies, recordCopy, findRecordedCopy } from ${JSON.stringify(new URL('../server/files.mjs', import.meta.url).href)};
     import { compareVersions, Hub } from ${JSON.stringify(new URL('../server/hub.mjs', import.meta.url).href)};
     import { snapshot } from ${JSON.stringify(new URL('../server/snapshot.mjs', import.meta.url).href)};
@@ -2349,6 +2350,10 @@ const brief12Check = await new Promise(res => {
       let pickerStuck = false;
       let pickerClosed = 0;
       let pickedLabels = [];
+      let pickerPage = null;
+      let pickerModal = null;
+      let pickerWrapper = null;
+      let mouseClicks = 0;
       const pushCopy = () => {
         copyCounter++;
         const ck = 'COPYKEY' + copyCounter;
@@ -2411,8 +2416,11 @@ const brief12Check = await new Promise(res => {
                 if (modeScenario === 'late-view') value = probeCalls > 3 ? 'view' : '';
                 else if (modeScenario === 'late-after-plugin') value = pluginTried ? 'view' : '';
                 else value = modeScenario === 'view-only' || modeScenario === 'no-permission' ? 'view' : 'edit';
+              } else if (expr.includes('where do you want your duplicate') && pickerPage) {
+                value = pickerPage.evaluate(expr);
               } else if (expr.includes('where do you want your duplicate')) {
                 value = pickerAt < 0 ? null : {
+                  found: true,
                   title: pickerAt === 0 ? 'Where do you want your duplicate?' : 'Choose a location',
                   match: pickerAt === 0,
                   options: pickerLevels[pickerAt].map((label, i) => ({ label, x: 100, y: 100 + i * 40 })),
@@ -2429,7 +2437,8 @@ const brief12Check = await new Promise(res => {
               const lastText = sentTexts[sentTexts.length - 1];
               if (msg.params?.type === 'keyUp' && msg.params?.key === 'Enter') {
                 if (lastText === 'Duplicate to your drafts' && modeScenario !== 'no-permission') {
-                  if (pickerLevels) pickerAt = 0;
+                  if (pickerPage) { if (pickerModal) pickerWrapper.append(pickerModal); }
+                  else if (pickerLevels) pickerAt = 0;
                   else pushCopy();
                 } else if (lastText === 'fig-bridge') {
                   const isCopy = req.url.includes('copy');
@@ -2445,8 +2454,15 @@ const brief12Check = await new Promise(res => {
                 }
               }
               if (msg.params?.type === 'keyUp' && msg.params?.key === 'Escape' && pickerAt >= 0) { pickerAt = -1; pickerClosed++; }
+              if (msg.params?.type === 'keyUp' && msg.params?.key === 'Escape' && pickerModal?.parentElement) { pickerModal.remove(); pickerClosed++; }
               sendFrame({ id: msg.id, result: {} });
             } else if (msg.method === 'Input.dispatchMouseEvent') {
+              if (msg.params?.type === 'mouseReleased' && pickerPage) {
+                mouseClicks++;
+                const hit = pickerPage.elementAt(msg.params.x, msg.params.y);
+                if (hit) pickedLabels.push(hit.innerText);
+                if (hit && pickerModal?.contains(hit) && hit.innerText === "Pedro's team") { pickerModal.remove(); pushCopy(); }
+              }
               if (msg.params?.type === 'mouseReleased' && pickerAt >= 0) {
                 if (msg.params.y === 20) { pickerAt = -1; pickerClosed++; }
                 else if (!pickerStuck) {
@@ -2638,6 +2654,35 @@ const brief12Check = await new Promise(res => {
       assert.equal(pickerAt, -1, 'stuck picker closed after timeout');
       pickerStuck = false;
       pickerLevels = null;
+
+      // 2n. Comments sidebar open as a dialog next to the duplicate modal, both in an aria-modal wrapper: clicks the team row
+      const commentsPanel = () => h('div', { role: 'dialog', 'aria-label': 'Comments', rect: [900, 0, 300, 800] },
+        h('h3', {}, 'R #111 · Icons Ana 4 months ago'),
+        h('button', { rect: [900, 10, 50, 20] }, 'Sort/Filter'),
+        h('button', { rect: [960, 10, 50, 20] }, 'Settings'),
+        h('div', { role: 'button', rect: [900, 100, 300, 60] }, 'Select comment by Ana'),
+        h('button', { rect: [1150, 10, 40, 20] }, 'More Actions'));
+      pickerModal = h('div', { rect: [300, 200, 400, 300] },
+        h('h2', { rect: [320, 210, 300, 30] }, 'Where do you want your duplicate?'),
+        h('p', {}, 'The duplicated file will be added to your drafts'),
+        h('div', { role: 'button', rect: [320, 260, 360, 40] }, "Pedro's team"),
+        h('button', { rect: [600, 450, 80, 30] }, 'Cancel'));
+      pickerWrapper = h('div', { 'aria-modal': 'true', rect: [0, 0, 1200, 800] }, commentsPanel());
+      pickerPage = fakePage(h('body', {}, pickerWrapper));
+      mouseClicks = 0;
+      const pickSidebar = await openPick('ORIGPICK7', null);
+      assert.equal(pickSidebar.duplicated, true, 'team row clicked despite the Comments panel');
+      assert.deepEqual(pickedLabels, ["Pedro's team"]);
+
+      // 2o. Only the sidebar is open: nothing is clicked and the error says no duplicate dialog was seen
+      pickerModal = null;
+      pickerWrapper = h('div', { 'aria-modal': 'true', rect: [0, 0, 1200, 800] }, commentsPanel());
+      pickerPage = fakePage(h('body', {}, pickerWrapper));
+      mouseClicks = 0;
+      await assert.rejects(openPick('ORIGPICK8', null), /no "Where do you want your duplicate[?]" dialog was seen.*other open panels: .*"Comments"/);
+      assert.equal(mouseClicks, 0, 'side panel is never clicked');
+      assert.equal(readCopies(copiesFile).ORIGPICK8, undefined);
+      pickerPage = null;
 
       // 2f. Snapshot for a recorded copy shares original folder and puts original link/key in INDEX.md
       const copyProj = path.join(workRoot, 'copy-proj');
