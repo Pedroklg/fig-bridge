@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-08
+
+Upgrading: run the installer again. With the figma-linux-next snap, the plugin moves to `~/fig-bridge-plugin/`: remove the old plugin under Plugins → Development → Manage plugins in development and import the manifest path the installer prints.
+
 ### Added
 - `config.example.json` lists every setting with its default. The installer still creates `~/.fig-bridge/config.json` as `{}`.
 
