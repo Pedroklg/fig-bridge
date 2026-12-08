@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 - `config.example.json` lists every setting with its default. The installer still creates `~/.fig-bridge/config.json` as `{}`.
 
+### Fixed
+- `open` / `open_file` with `duplicate: "auto"` now duplicates view-only files whose "Ask to edit" button renders after the canvas. Detection waits up to 10 s for a viewer marker or the editing tools, checks again if the plugin does not connect, and also recognizes "Get admin access" and "Request sent". Editable files are still never duplicated.
+
 ## [0.7.0] - 2026-12-07
 
 Upgrading: run the installer again, which creates `~/.fig-bridge/config.json`. If `~/.fig-bridge/.env` has settings other than `FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`, move them to `config.json` (see [docs/configuration.md](docs/configuration.md)); they are now ignored with a warning. Close older Claude Code sessions so the new version serves the plugin.

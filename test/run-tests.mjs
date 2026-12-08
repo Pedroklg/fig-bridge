@@ -2294,12 +2294,21 @@ const brief12Check = await new Promise(res => {
     // 2. Duplicate view-only flow, copies.json reuse/fresh, node-id preservation, snapshot copy folder & INDEX header
     if (typeof WebSocket === 'function') {
       const copiesFile = path.join(workRoot, 'copies.json');
-      assert.equal(await detectViewOnly({ send: async () => ({ result: { value: true } }) }), true);
-      assert.equal(await detectViewOnly({ send: async () => ({ result: { value: false } }) }), false);
+      const probeSeq = values => { let i = 0; return { calls: () => i, send: async () => ({ result: { value: values[Math.min(i++, values.length - 1)] } }) }; };
+      assert.equal(await detectViewOnly(probeSeq(['view'])), true);
+      assert.equal(await detectViewOnly(probeSeq(['edit'])), false);
+      const slowView = probeSeq(['', '', '', 'view']);
+      assert.equal(await detectViewOnly(slowView, { waitMs: 2000, intervalMs: 10 }), true, 'view-only marker that appears late is still detected');
+      assert.equal(slowView.calls(), 4);
+      const loading = probeSeq(['']);
+      assert.equal(await detectViewOnly(loading, { waitMs: 100, intervalMs: 10 }), false, 'no marker until timeout means editable');
+      assert.ok(loading.calls() > 1, 'probe polls until timeout');
       assert.ok(formatCopyAge(new Date(Date.now() - 7200_000).toISOString()).includes('2h'));
 
       let copyCounter = 0;
-      let modeScenario = 'view-only'; // 'view-only' | 'fallback-10s' | 'no-permission' | 'editable'
+      let modeScenario = 'view-only'; // 'view-only' | 'late-view' | 'late-after-plugin' | 'fallback-10s' | 'no-permission' | 'editable'
+      let probeCalls = 0;
+      let pluginTried = false;
       let targets = [];
       const sentTexts = [];
       let clientSeq = 0;
@@ -2351,7 +2360,10 @@ const brief12Check = await new Promise(res => {
                 const targetTitle = req.url.includes('copy') ? 'Orig File (Copy) – Figma' : 'Orig File – Figma';
                 value = { ready: 'complete', hasCanvas: true, url: targetUrl, title: targetTitle };
               } else if (expr.includes('ask-to-edit')) {
-                value = modeScenario === 'view-only';
+                probeCalls++;
+                if (modeScenario === 'late-view') value = probeCalls > 3 ? 'view' : '';
+                else if (modeScenario === 'late-after-plugin') value = pluginTried ? 'view' : '';
+                else value = modeScenario === 'view-only' || modeScenario === 'no-permission' ? 'view' : 'edit';
               } else if (expr.includes('duplicate to your drafts')) {
                 value = modeScenario === 'no-permission' ? { seen: true, available: false } : { seen: true, available: true };
               }
@@ -2374,6 +2386,7 @@ const brief12Check = await new Promise(res => {
                   });
                 } else if (lastText === 'fig-bridge') {
                   const isCopy = req.url.includes('copy');
+                  if (!isCopy) pluginTried = true;
                   if (isCopy || modeScenario === 'editable') {
                     statusClients.push({
                       id: 'cli-' + (++clientSeq),
@@ -2413,6 +2426,7 @@ const brief12Check = await new Promise(res => {
         skipPlatformCheck: true,
         copiesFile,
         viewOnlyWaitSec: 0,
+        viewOnlyProbe: { waitMs: 300, intervalMs: 20 },
         dupWaitMs: 3000,
         launch: async ({ url }) => {
           if (url.includes('COPYKEY')) {
@@ -2498,6 +2512,31 @@ const brief12Check = await new Promise(res => {
       const devModeNoDup = await openFigmaFile(stubHub, { url: 'https://www.figma.com/design/ORIGKEY1/Orig-File', duplicate: 'auto', devMode: true, _deps: deps });
       assert.equal(devModeNoDup.duplicated, false);
       assert.equal(devModeNoDup.key, 'ORIGKEY1');
+
+      // 2g. "Ask to edit" renders a few polls after the canvas: still duplicated
+      resetTargets('ORIGLATE1');
+      modeScenario = 'late-view';
+      probeCalls = 0;
+      const lateDup = await openFigmaFile(stubHub, { url: 'https://www.figma.com/design/ORIGLATE1/Orig-File', duplicate: 'auto', _deps: deps });
+      assert.equal(lateDup.duplicated, true, 'late view-only marker duplicates');
+      assert.ok(probeCalls >= 4, 'probe polled until the marker appeared');
+      assert.ok(readCopies(copiesFile).ORIGLATE1?.copyKey, 'late view-only copy recorded');
+
+      // 2h. Editable toolbar: auto never duplicates
+      resetTargets('ORIGEDIT1');
+      modeScenario = 'editable';
+      const editAuto = await openFigmaFile(stubHub, { url: 'https://www.figma.com/design/ORIGEDIT1/Orig-File', duplicate: 'auto', _deps: deps });
+      assert.equal(editAuto.duplicated, false, 'editable file is not duplicated');
+      assert.equal(editAuto.key, 'ORIGEDIT1');
+      assert.equal(readCopies(copiesFile).ORIGEDIT1, undefined);
+
+      // 2i. Marker only appears after the probe timed out: the plugin-timeout path re-checks and duplicates
+      resetTargets('ORIGLATE2');
+      modeScenario = 'late-after-plugin';
+      pluginTried = false;
+      const lateDup2 = await openFigmaFile(stubHub, { url: 'https://www.figma.com/design/ORIGLATE2/Orig-File', duplicate: 'auto', _deps: deps });
+      assert.equal(lateDup2.duplicated, true, 're-check after plugin timeout duplicates');
+      assert.ok(readCopies(copiesFile).ORIGLATE2?.copyKey, 're-check copy recorded');
 
       // 2f. Snapshot for a recorded copy shares original folder and puts original link/key in INDEX.md
       const copyProj = path.join(workRoot, 'copy-proj');
