@@ -910,9 +910,9 @@ ok(
   && envExample.includes('docs/configuration.md')
   && !/^\s*(?:export\s+)?FIG_BRIDGE_SECRET=.*[^\s"']/m.test(envExample)
   && /^FIGMA_TOKEN=$/m.test(envExample)
-  && defaultEntries.length === 22
+  && defaultEntries.length === 23
   && missingDocEntries.length === 0,
-  '.env.example keeps only secrets and docs/configuration.md covers all 22 config entries',
+  '.env.example keeps only secrets and docs/configuration.md covers all 23 config entries',
 );
 
 const urlTests = await new Promise(res => {
@@ -2344,6 +2344,22 @@ const brief12Check = await new Promise(res => {
       const sentTexts = [];
       let clientSeq = 0;
       let statusClients = [];
+      let pickerLevels = null;
+      let pickerAt = -1;
+      let pickerStuck = false;
+      let pickerClosed = 0;
+      let pickedLabels = [];
+      const pushCopy = () => {
+        copyCounter++;
+        const ck = 'COPYKEY' + copyCounter;
+        targets.push({
+          id: 't-copy-' + copyCounter,
+          type: 'page',
+          title: 'Orig File (Copy) – Figma',
+          url: 'https://www.figma.com/design/' + ck + '/Orig-File-Copy',
+          webSocketDebuggerUrl: 'ws://127.0.0.1:' + cdpPort + '/devtools/page/copy' + copyCounter,
+        });
+      };
 
       const cdpHttp = http.createServer((req, res) => {
         if (req.url === '/json/list') {
@@ -2395,6 +2411,13 @@ const brief12Check = await new Promise(res => {
                 if (modeScenario === 'late-view') value = probeCalls > 3 ? 'view' : '';
                 else if (modeScenario === 'late-after-plugin') value = pluginTried ? 'view' : '';
                 else value = modeScenario === 'view-only' || modeScenario === 'no-permission' ? 'view' : 'edit';
+              } else if (expr.includes('where do you want your duplicate')) {
+                value = pickerAt < 0 ? null : {
+                  title: pickerAt === 0 ? 'Where do you want your duplicate?' : 'Choose a location',
+                  match: pickerAt === 0,
+                  options: pickerLevels[pickerAt].map((label, i) => ({ label, x: 100, y: 100 + i * 40 })),
+                  cancel: { x: 100, y: 20 },
+                };
               } else if (expr.includes('duplicate to your drafts')) {
                 value = modeScenario === 'no-permission' ? { seen: true, available: false } : { seen: true, available: true };
               }
@@ -2406,15 +2429,8 @@ const brief12Check = await new Promise(res => {
               const lastText = sentTexts[sentTexts.length - 1];
               if (msg.params?.type === 'keyUp' && msg.params?.key === 'Enter') {
                 if (lastText === 'Duplicate to your drafts' && modeScenario !== 'no-permission') {
-                  copyCounter++;
-                  const ck = 'COPYKEY' + copyCounter;
-                  targets.push({
-                    id: 't-copy-' + copyCounter,
-                    type: 'page',
-                    title: 'Orig File (Copy) – Figma',
-                    url: 'https://www.figma.com/design/' + ck + '/Orig-File-Copy',
-                    webSocketDebuggerUrl: 'ws://127.0.0.1:' + cdpPort + '/devtools/page/copy' + copyCounter,
-                  });
+                  if (pickerLevels) pickerAt = 0;
+                  else pushCopy();
                 } else if (lastText === 'fig-bridge') {
                   const isCopy = req.url.includes('copy');
                   if (!isCopy) pluginTried = true;
@@ -2426,6 +2442,17 @@ const brief12Check = await new Promise(res => {
                       since: Date.now() + 10,
                     });
                   }
+                }
+              }
+              if (msg.params?.type === 'keyUp' && msg.params?.key === 'Escape' && pickerAt >= 0) { pickerAt = -1; pickerClosed++; }
+              sendFrame({ id: msg.id, result: {} });
+            } else if (msg.method === 'Input.dispatchMouseEvent') {
+              if (msg.params?.type === 'mouseReleased' && pickerAt >= 0) {
+                if (msg.params.y === 20) { pickerAt = -1; pickerClosed++; }
+                else if (!pickerStuck) {
+                  pickedLabels.push(pickerLevels[pickerAt][(msg.params.y - 100) / 40]);
+                  pickerAt++;
+                  if (pickerAt >= pickerLevels.length) { pickerAt = -1; pushCopy(); }
                 }
               }
               sendFrame({ id: msg.id, result: {} });
@@ -2568,6 +2595,49 @@ const brief12Check = await new Promise(res => {
       const lateDup2 = await openFigmaFile(stubHub, { url: 'https://www.figma.com/design/ORIGLATE2/Orig-File', duplicate: 'auto', _deps: deps });
       assert.equal(lateDup2.duplicated, true, 're-check after plugin timeout duplicates');
       assert.ok(readCopies(copiesFile).ORIGLATE2?.copyKey, 're-check copy recorded');
+
+      // 2j. "Where do you want your duplicate?" picker: one team, then a second drafts/project level
+      const openPick = (origKey, team) => {
+        resetTargets(origKey);
+        pickedLabels = [];
+        pickerClosed = 0;
+        return openFigmaFile(stubHub, { url: 'https://www.figma.com/design/' + origKey + '/Orig-File', duplicate: true, duplicateTeam: team, _deps: deps });
+      };
+      modeScenario = 'view-only';
+      pickerLevels = [["Pedro's team"]];
+      const pickOne = await openPick('ORIGPICK1', null);
+      assert.equal(pickOne.duplicated, true, 'single team is picked');
+      assert.deepEqual(pickedLabels, ["Pedro's team"]);
+      pickerLevels = [["Pedro's team"], ['Drafts', 'Project A']];
+      const pickTwo = await openPick('ORIGPICK2', null);
+      assert.equal(pickTwo.duplicated, true, 'second level picks drafts');
+      assert.deepEqual(pickedLabels, ["Pedro's team", 'Drafts']);
+
+      // 2k. Several teams without open.duplicateTeam: dialog closed, error lists names
+      pickerLevels = [['Team A', 'Team B']];
+      await assert.rejects(openPick('ORIGPICK3', null), err => {
+        assert.match(err.message, /several destinations: "Team A", "Team B"/);
+        assert.match(err.message, /open\.duplicateTeam/);
+        return true;
+      });
+      assert.equal(pickerAt, -1, 'picker closed after failure');
+      assert.ok(pickerClosed >= 1);
+      assert.equal(readCopies(copiesFile).ORIGPICK3, undefined);
+
+      // 2l. Several teams with open.duplicateTeam (case-insensitive)
+      const pickCfg = await openPick('ORIGPICK4', 'team b');
+      assert.equal(pickCfg.duplicated, true);
+      assert.deepEqual(pickedLabels, ['Team B']);
+      await assert.rejects(openPick('ORIGPICK5', 'Team Z'), /"Team Z" matches none.*"Team A", "Team B"/);
+      assert.equal(pickerAt, -1);
+
+      // 2m. Click does nothing: timeout error describes the dialog and closes it
+      pickerLevels = [["Pedro's team"]];
+      pickerStuck = true;
+      await assert.rejects(openPick('ORIGPICK6', null), /no copy tab appeared.*last dialog seen: "Where do you want your duplicate[?]" with options "Pedro's team"; picked "Pedro's team"/);
+      assert.equal(pickerAt, -1, 'stuck picker closed after timeout');
+      pickerStuck = false;
+      pickerLevels = null;
 
       // 2f. Snapshot for a recorded copy shares original folder and puts original link/key in INDEX.md
       const copyProj = path.join(workRoot, 'copy-proj');
@@ -2785,7 +2855,10 @@ const brief12Check = await new Promise(res => {
     console.log('BRIEF12_OK');
     process.exit(0);
   `;
-  const c = spawn('node', ['--input-type=module', '-e', brief12Script], {
+  // too long for a Windows command line, so run it from a file
+  const brief12File = path.join(tmp, 'brief12.mjs');
+  fs.writeFileSync(brief12File, brief12Script);
+  const c = spawn('node', [brief12File], {
     env: { ...env, FIG_BRIDGE_HOME: path.join(tmp, 'brief12-home') },
     cwd: proj,
   });

@@ -59,6 +59,7 @@ Claude should ask before passing `restart: true`, since restarting closes and re
   - `"auto"` (default): duplicates only when the file is view-only and `--dev-mode` / `devMode` is not set (waits up to 10 s for the toolbar to show either a viewer marker such as "Ask to edit" or the editing tools; if the plugin then does not connect within ~10 s, it checks once more before retrying the plugin on the original).
   - `true` (`--duplicate`): always opens/creates a draft copy.
   - `false` (`--no-duplicate`): never duplicates.
+  - If your account belongs to teams, Figma may ask **"Where do you want your duplicate?"** after the command. With one destination, `open` clicks it, and it handles a second level (for example drafts or a project) the same way. With several teams, it picks the one named in `open.duplicateTeam`; without that setting it closes the dialog and fails, listing the destination names. On any failure the dialog is closed so Figma is not left blocked, and the error says which dialog and options were on screen.
   - Keeps the original `node-id` in the returned/reopened copy link and records the mapping `originalKey -> { copyKey, copyUrl, createdAt, originalName }` atomically in `~/.fig-bridge/copies.json`. Later `open` runs for the same original file reopen the recorded copy instead of duplicating again and print its age. Pass `--fresh-copy` (`freshCopy: true`) to duplicate again and update `copies.json`.
   - When `snapshot` runs on a recorded copy, it uses the original file name for `.figma/<name>/` and writes the original key/link in `INDEX.md`.
 - **Several links (`open <url> [url…]`):** groups links by file key (one open per file), processes files sequentially, continues if one fails, prints a per-file summary (`ok`, `copy: ...`, or `error`), and exits non-zero if any failed. With `--snapshot`, each snapshot targets the exact plugin client ID that connected for that tab so files with the same name do not collide.
@@ -75,6 +76,7 @@ Claude should ask before passing `restart: true`, since restarting closes and re
   - `open.timeoutSec` — seconds to wait for the file tab and canvas to load (default `90`).
   - `open.userDataDir` — explicit user data directory override (default `null`).
   - `open.duplicate` — `"auto"`, `true`, or `false` (default `"auto"`).
+  - `open.duplicateTeam` — team to pick in Figma's "Where do you want your duplicate?" dialog when it lists several (default `null`).
   - `snapshot.pluginWaitSec` — seconds to wait for the plugin to connect to the server (default `120`).
 
 ## Security

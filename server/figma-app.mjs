@@ -639,13 +639,78 @@ export async function openAndRunPlugin({ port, key, pluginName = 'fig-bridge', d
   }
 }
 
-async function duplicateInQuickActions({ port, key, title, timeoutMs, dupWaitMs = 20_000, fetchJson: fj = fetchJson, connectCdp: cdpConnect = connectCdp }) {
+const DUP_DIALOG_TITLE_RE = /where do you want your duplicate/i;
+
+// visible modal after "Duplicate to your drafts": { title, match, options: [{ label, x, y }], cancel }
+const DUP_DIALOG_PROBE = `(() => {
+  const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const text = el => (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+  const label = el => text(el) || (el.getAttribute('aria-label') || '').trim();
+  const center = el => { const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; };
+  const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(vis);
+  const dlg = dialogs.find(d => ${DUP_DIALOG_TITLE_RE}.test(text(d))) || dialogs[dialogs.length - 1];
+  if (!dlg) return null;
+  const heading = dlg.querySelector('h1, h2, h3, [role="heading"]');
+  const title = heading ? text(heading) : text(dlg).slice(0, 80);
+  const isClose = t => /^(cancel|close|back|done|cancelar|fechar|voltar)$/i.test(t);
+  const cands = [...dlg.querySelectorAll('button, [role="button"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="radio"], [role="link"], a[href], [tabindex]:not([tabindex="-1"])')].filter(vis);
+  let opts = cands.filter(el => label(el) && !isClose(label(el)) && label(el) !== title && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+  opts = opts.filter(el => opts.filter(o => o !== el && el.contains(o)).length < 2);
+  opts = opts.filter(el => !opts.some(o => o !== el && o.contains(el)));
+  const seen = new Set();
+  const options = [];
+  for (const el of opts) { const l = label(el); if (!seen.has(l)) { seen.add(l); options.push({ label: l, ...center(el) }); } }
+  const cancelEl = cands.find(el => /^(cancel|cancelar)$/i.test(label(el)));
+  return { title, match: ${DUP_DIALOG_TITLE_RE}.test(text(dlg)), options, cancel: cancelEl ? center(cancelEl) : null };
+})()`;
+
+async function probeDupDialog(cdp) {
+  const res = await cdp.send('Runtime.evaluate', { expression: DUP_DIALOG_PROBE, returnByValue: true }).catch(() => null);
+  const v = res?.result?.value;
+  return v && Array.isArray(v.options) ? v : null;
+}
+
+async function clickAt(cdp, { x, y }) {
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+}
+
+async function closeDupDialog(cdp) {
+  try {
+    if (!await probeDupDialog(cdp)) return;
+    await dispatchKey(cdp, 'Escape', 'Escape', 27);
+    await sleep(300);
+    const still = await probeDupDialog(cdp);
+    if (still?.cancel) await clickAt(cdp, still.cancel);
+  } catch {}
+}
+
+function chooseDuplicateDestination(options, team, level = 0) {
+  if (team) {
+    const t = team.trim().toLowerCase();
+    const exact = options.filter(o => o.label.toLowerCase() === t);
+    const hits = exact.length ? exact : options.filter(o => o.label.toLowerCase().includes(t));
+    if (hits.length === 1) return hits[0];
+  }
+  if (options.length === 1) return options[0];
+  if (level > 0) {
+    const drafts = options.filter(o => /\bdrafts?\b|rascunhos?/i.test(o.label));
+    if (drafts.length === 1) return drafts[0];
+  }
+  return null;
+}
+
+const quoteList = items => items.map(s => JSON.stringify(s)).join(', ');
+
+async function duplicateInQuickActions({ port, key, title, timeoutMs, dupWaitMs = 20_000, team = config.openDuplicateTeam, fetchJson: fj = fetchJson, connectCdp: cdpConnect = connectCdp }) {
   let knownTargets = [];
   try { knownTargets = await fj(`http://127.0.0.1:${port}/json/list`); } catch {}
   const knownIds = new Set(knownTargets.filter(t => t.type === 'page').map(t => t.id));
 
   const { cdp, target, title: loadedTitle } = await waitForFileTarget({ port, key, timeoutMs, fetchJson: fj, connectCdp: cdpConnect });
   const origTitle = title || loadedTitle;
+  const name = origTitle || key;
   try {
     await runQuickActions(cdp, 'Duplicate to your drafts');
     const menuCheck = await cdp.send('Runtime.evaluate', {
@@ -662,28 +727,58 @@ async function duplicateInQuickActions({ port, key, title, timeoutMs, dupWaitMs 
     const status = menuCheck?.result?.value;
     if (status?.seen && !status.available) {
       await dispatchKey(cdp, 'Escape', 'Escape', 27);
-      throw new Error(`cannot duplicate "${origTitle || key}": "Duplicate to your drafts" is unavailable (the file owner may have disallowed copying)`);
+      throw new Error(`cannot duplicate "${name}": "Duplicate to your drafts" is unavailable (the file owner may have disallowed copying)`);
     }
     await dispatchKey(cdp, 'Enter', 'Enter', 13);
+
+    const waitMs = Math.min(timeoutMs, dupWaitMs);
+    const deadline = Date.now() + waitMs;
+    let seen = null;
+    let lastSig = '';
+    const picked = [];
+    while (Date.now() < deadline) {
+      let targets = [];
+      try { targets = await fj(`http://127.0.0.1:${port}/json/list`); } catch {}
+      for (const t of targets) {
+        if (t.type !== 'page' || !t.webSocketDebuggerUrl) continue;
+        const m = (t.url || '').match(FILE_KEY_RE);
+        if (!m || m[1] === key) continue;
+        if (!knownIds.has(t.id) || t.id === target.id) {
+          return { copyKey: m[1], copyUrl: t.url, origTitle };
+        }
+      }
+
+      const dlg = await probeDupDialog(cdp);
+      if (dlg) seen = dlg;
+      // a later level (drafts/project) may have another title, so only the first needs the picker title
+      if (dlg && (dlg.match || picked.length)) {
+        const labels = dlg.options.map(o => o.label);
+        const sig = `${dlg.title}\n${labels.join('\n')}`;
+        if (sig !== lastSig) {
+          lastSig = sig;
+          const pick = chooseDuplicateDestination(dlg.options, team, picked.length);
+          if (!pick) {
+            await closeDupDialog(cdp);
+            const why = team && !picked.length
+              ? `open.duplicateTeam ${JSON.stringify(team)} matches none of the destinations Figma offers in "${dlg.title}": ${quoteList(labels)}`
+              : `Figma asks "${dlg.title}" and offers ${labels.length ? `several destinations: ${quoteList(labels)}` : 'no destination fig-bridge can click'}`;
+            throw new Error(`cannot duplicate "${name}": ${why}. Set open.duplicateTeam in ~/.fig-bridge/config.json (or FIG_BRIDGE_OPEN_DUPLICATE_TEAM) to one of these names and run open again.`);
+          }
+          picked.push(pick.label);
+          await clickAt(cdp, pick);
+        }
+      }
+      await sleep(400);
+    }
+
+    if (seen) await closeDupDialog(cdp);
+    const onScreen = seen
+      ? `last dialog seen: "${seen.title}" with options ${quoteList(seen.options.map(o => o.label)) || 'none'}${picked.length ? `; picked ${quoteList(picked)}` : ''}`
+      : 'no dialog was seen after "Duplicate to your drafts"';
+    throw new Error(`cannot duplicate "${name}": no copy tab appeared within ${Math.round(waitMs / 1000)}s (${onScreen})`);
   } finally {
     cdp.close();
   }
-
-  const deadline = Date.now() + Math.min(timeoutMs, dupWaitMs);
-  while (Date.now() < deadline) {
-    let targets = [];
-    try { targets = await fj(`http://127.0.0.1:${port}/json/list`); } catch { await sleep(400); continue; }
-    for (const t of targets) {
-      if (t.type !== 'page' || !t.webSocketDebuggerUrl) continue;
-      const m = (t.url || '').match(FILE_KEY_RE);
-      if (!m || m[1] === key) continue;
-      if (!knownIds.has(t.id) || t.id === target.id) {
-        return { copyKey: m[1], copyUrl: t.url, origTitle };
-      }
-    }
-    await sleep(400);
-  }
-  throw new Error(`cannot duplicate "${origTitle || key}": "Duplicate to your drafts" is unavailable or no copy tab appeared`);
 }
 
 async function runPluginWithRetries({ hub, port, key, devMode = false, pluginName, onTick, excludeIds, _deps = {} }) {
@@ -708,6 +803,7 @@ export async function openFigmaFile(hub, {
   devMode = false,
   duplicate = config.openDuplicate,
   freshCopy = false,
+  duplicateTeam = config.openDuplicateTeam,
   pluginName = 'fig-bridge',
   onTick,
   _deps = {},
@@ -764,7 +860,7 @@ export async function openFigmaFile(hub, {
   const port = await launchFn({ url: parsed.url, restart });
 
   const duplicateAndConnect = async origTitle => {
-    const dup = await duplicateInQuickActions({ port, key: parsed.key, title: origTitle, timeoutMs, dupWaitMs, fetchJson: fj, connectCdp: cdpConnect });
+    const dup = await duplicateInQuickActions({ port, key: parsed.key, title: origTitle, timeoutMs, dupWaitMs, team: duplicateTeam, fetchJson: fj, connectCdp: cdpConnect });
     const { client, title: copyTitle } = await runPluginWithRetries({ hub, port, key: dup.copyKey, pluginName, onTick, excludeIds: knownClientIds, _deps });
     const copyLink = withNodeId(dup.copyUrl, origNodeIdParam);
     recordCopy(parsed.key, {
