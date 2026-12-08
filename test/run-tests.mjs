@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const freePort = () => new Promise((resolve, reject) => {
   const s = net.createServer();
@@ -865,6 +865,37 @@ const exampleRun = await new Promise(res => {
 const exampleDefaults = exampleRun.out.split('\n').filter(l => l.includes('(default)') && !/FIG_BRIDGE_SECRET|FIGMA_TOKEN/.test(l));
 ok(exampleRun.code === 0 && exampleRun.err === '' && exampleDefaults.length === 0,
   `config.example.json lists every setting and loads without warnings${exampleDefaults.length || exampleRun.err ? `: ${exampleRun.err}${exampleDefaults.join('; ')}` : ''}`);
+
+{
+  const { choosePluginDir, snapInstalled } = await import(pathToFileURL(path.join(root, 'scripts/plugin-dir.mjs')).href);
+  const h = path.join(tmp, 'pd-home');
+  const dest = path.join(h, '.fig-bridge');
+  const results = [];
+  const check = (label, cond) => results.push(cond ? '' : label);
+  check('non-snap keeps $DEST/plugin', choosePluginDir({ home: h, dest, snap: false }) === path.join(dest, 'plugin'));
+  check('snap moves to ~/fig-bridge-plugin', choosePluginDir({ home: h, dest, snap: true }) === path.join(h, 'fig-bridge-plugin'));
+  check('snap keeps a visible FIG_BRIDGE_HOME', choosePluginDir({ home: h, dest: path.join(h, 'fb'), snap: true }) === path.join(h, 'fb', 'plugin'));
+  check('override used', choosePluginDir({ home: h, dest, override: path.join(h, 'plug'), snap: true }) === path.join(h, 'plug'));
+  let hiddenErr = '';
+  try { choosePluginDir({ home: h, dest, override: path.join(h, '.cache', 'plug'), snap: true }); } catch (e) { hiddenErr = e.message; }
+  check('snap refuses hidden override', /hidden folder/.test(hiddenErr) && /Unable to load code/.test(hiddenErr));
+  check('non-snap accepts hidden override', choosePluginDir({ home: h, dest, override: path.join(h, '.cache', 'plug'), snap: false }) === path.join(h, '.cache', 'plug'));
+  const busy = path.join(h, 'docs');
+  fs.mkdirSync(busy, { recursive: true });
+  fs.writeFileSync(path.join(busy, 'notes.txt'), 'x');
+  let busyErr = '';
+  try { choosePluginDir({ home: h, dest, override: busy, snap: false }); } catch (e) { busyErr = e.message; }
+  check('refuses non-empty unrelated folder', /refusing to replace/.test(busyErr));
+  const old = path.join(h, 'old-plugin');
+  fs.mkdirSync(old, { recursive: true });
+  fs.writeFileSync(path.join(old, 'manifest.json'), JSON.stringify({ id: 'fig-bridge-mcp' }));
+  check('accepts previous build', choosePluginDir({ home: h, dest, override: old, snap: false }) === old);
+  check('snap detected by /snap/bin', snapInstalled({ exists: p => p === '/snap/bin/figma-linux-next', run: () => ({ status: 1 }) }) === true);
+  check('snap detected by snap list', snapInstalled({ exists: () => false, run: () => ({ status: 0 }) }) === true);
+  check('no snap', snapInstalled({ exists: () => false, run: () => { throw new Error('ENOENT'); } }) === false);
+  const failed = results.filter(Boolean);
+  ok(failed.length === 0, `plugin-dir chooses a snap-readable plugin folder${failed.length ? ': ' + failed.join('; ') : ''}`);
+}
 
 const envExample = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
 const envExampleKeys = [...envExample.matchAll(/^#?\s*([A-Z0-9_]+)=/gm)].map(m => m[1]);

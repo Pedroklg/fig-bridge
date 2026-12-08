@@ -44,7 +44,7 @@ cd fig-bridge
 bash scripts/install.sh --with-compare
 ```
 
-Import the manifest the installer prints in Figma Desktop: **Plugins → Development → Import plugin from manifest…**. Optional flags: `--with-compare` / `-WithCompare` (fidelity tools), `--token` / `-Token` (REST token), `--no-skill` / `-NoSkill` (skip skills) — see [docs/install.md](docs/install.md) for WSL/Linux/macOS details, `FIG_BRIDGE_HOME`, update, and uninstall.
+Import the manifest the installer prints in Figma Desktop: **Plugins → Development → Import plugin from manifest…**. Optional flags: `--with-compare` / `-WithCompare` (fidelity tools), `--token` / `-Token` (REST token), `--no-skill` / `-NoSkill` (skip skills), `--plugin-dir <path>` (Linux/macOS plugin folder) — see [docs/install.md](docs/install.md) for WSL/Linux/macOS details, `FIG_BRIDGE_HOME`, update, and uninstall.
 
 [figma-linux-next](https://github.com/arximus88/figma-linux-next) is a community client, not supported by Figma; use at your own discretion.
 

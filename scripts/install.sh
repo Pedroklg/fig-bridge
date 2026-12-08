@@ -3,14 +3,17 @@ set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="${FIG_BRIDGE_HOME:-$HOME/.fig-bridge}"
-WITH_COMPARE=0 SKILL=1 ASK_TOKEN=0
+WITH_COMPARE=0 SKILL=1 ASK_TOKEN=0 PLUGIN_DIR_ARG=""
 
-for arg in "$@"; do
+while [ $# -gt 0 ]; do
+  arg="$1"; shift
   case "$arg" in
     --with-compare) WITH_COMPARE=1 ;;
     --no-skill) SKILL=0 ;;
     --token) ASK_TOKEN=1 ;;
-    -h|--help) echo "usage: bash scripts/install.sh [--with-compare] [--token] [--no-skill]"; exit 0 ;;
+    --plugin-dir) [ $# -gt 0 ] || { echo "--plugin-dir needs a path"; exit 1; }; PLUGIN_DIR_ARG="$1"; shift ;;
+    --plugin-dir=*) PLUGIN_DIR_ARG="${arg#--plugin-dir=}" ;;
+    -h|--help) echo "usage: bash scripts/install.sh [--with-compare] [--token] [--no-skill] [--plugin-dir <path>]"; exit 0 ;;
     *) echo "unknown option: $arg"; exit 1 ;;
   esac
 done
@@ -19,6 +22,7 @@ command -v node >/dev/null || { echo "Node.js 18+ is required (e.g. nvm install 
 [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 18 ] || { echo "Node.js 18+ is required"; exit 1; }
 
 FIG_BRIDGE_HOME="$DEST" node "$SRC/scripts/check-running.mjs" || true
+PLUGIN_DIR="$(FIG_BRIDGE_HOME="$DEST" node "$SRC/scripts/plugin-dir.mjs" "$PLUGIN_DIR_ARG")" || exit 1
 
 mkdir -p "$DEST"
 rm -rf "$DEST/server"
@@ -52,8 +56,11 @@ fi
 CONFIG_FILE="$DEST/config.json"
 [ -f "$CONFIG_FILE" ] || printf '{}\n' > "$CONFIG_FILE"
 
-rm -rf "$DEST/plugin"
-FIG_BRIDGE_HOME="$DEST" node "$SRC/scripts/build-plugin.mjs" "$DEST/plugin"
+rm -rf "$DEST/plugin" "$PLUGIN_DIR"
+FIG_BRIDGE_HOME="$DEST" node "$SRC/scripts/build-plugin.mjs" "$PLUGIN_DIR"
+if [ "$PLUGIN_DIR" != "$DEST/plugin" ]; then
+  echo "✓ plugin built in $PLUGIN_DIR (outside $DEST; remove it too when uninstalling)"
+fi
 
 if [ "$WITH_COMPARE" = 1 ]; then
   (cd "$DEST/tools" && npm install --no-fund --no-audit --silent)
@@ -79,7 +86,7 @@ else
   echo "  claude mcp add fig-bridge -s user -- node $DEST/server/index.mjs"
 fi
 
-MANIFEST="$DEST/plugin/manifest.json"
+MANIFEST="$PLUGIN_DIR/manifest.json"
 echo
 echo "Last step, in Figma: Plugins → Development → Import plugin from manifest…"
 if [ -n "${WSL_DISTRO_NAME:-}" ]; then
