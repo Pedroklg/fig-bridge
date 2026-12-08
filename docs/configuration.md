@@ -68,6 +68,10 @@ Because these variables locate the files themselves, set them in your shell or M
 
 ## Sample `config.json`
 
+The installer creates `~/.fig-bridge/config.json` as `{}`, so every default applies, and never overwrites it on later runs. [config.example.json](../config.example.json) lists every key with its default; copy only the keys you want to change. A top-level `"$comment"` key is allowed and ignored.
+
+A typical file:
+
 ```json
 {
   "port": 3790,

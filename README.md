@@ -81,7 +81,7 @@ Import the manifest the installer prints in Figma Desktop: **Plugins → Develop
 
 ## Configuration
 
-Settings live in `~/.fig-bridge/config.json`, while secrets (`FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`) live in `~/.fig-bridge/.env` (created from [.env.example](.env.example)). Missing values fall back to defaults, and environment variables override the files. Run `node ~/.fig-bridge/server/cli.mjs config` to inspect the active settings and sources — see [docs/configuration.md](docs/configuration.md) for the full table. Restart Claude Code after editing; after changing `"port"` in `config.json` or `FIG_BRIDGE_SECRET` in `.env`, run the installer again and reopen (or re-import, for port changes) the plugin.
+Settings live in `~/.fig-bridge/config.json` (created empty by the installer; see [config.example.json](config.example.json) for every key and its default), while secrets (`FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`) live in `~/.fig-bridge/.env` (created from [.env.example](.env.example)). Missing values fall back to defaults, and environment variables override the files. Run `node ~/.fig-bridge/server/cli.mjs config` to inspect the active settings and sources — see [docs/configuration.md](docs/configuration.md) for the full table. Restart Claude Code after editing; after changing `"port"` in `config.json` or `FIG_BRIDGE_SECRET` in `.env`, run the installer again and reopen (or re-import, for port changes) the plugin.
 
 ## Privacy & security
 

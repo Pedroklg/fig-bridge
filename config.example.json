@@ -1,0 +1,27 @@
+{
+  "$comment": "Example only. The installer creates ~/.fig-bridge/config.json as {} (all defaults) and never overwrites it. Copy only the keys you want to change. Every key and its default: docs/configuration.md",
+  "port": 3790,
+  "host": "127.0.0.1",
+  "out": "./figma-exports",
+  "timeoutMs": 120000,
+  "maxText": 20000,
+  "previewMax": 1200,
+  "dedupe": true,
+  "restCacheHours": 24,
+  "snapshot": {
+    "scale": 2,
+    "cssDepth": 4,
+    "limit": 40,
+    "screenTypes": ["FRAME", "GROUP"],
+    "componentMinSize": 320,
+    "skipPages": "capa|cover|thumbnail|descartad|discard|archiv|deprecat|lixeira|trash|rascunho|draft|wireframe|bench|refer[eê]nc|inspira|moodboard",
+    "pluginWaitSec": 120
+  },
+  "open": {
+    "app": "figma-linux-next",
+    "args": [],
+    "timeoutSec": 90,
+    "userDataDir": null,
+    "duplicate": "auto"
+  }
+}

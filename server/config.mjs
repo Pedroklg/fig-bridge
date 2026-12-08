@@ -28,7 +28,7 @@ function readEnvFile(file) {
   return values;
 }
 
-const TOP_KEYS = new Set(['port', 'host', 'out', 'timeoutMs', 'maxText', 'previewMax', 'dedupe', 'restCacheHours', 'snapshot', 'open']);
+const TOP_KEYS = new Set(['$comment', 'port', 'host', 'out', 'timeoutMs', 'maxText', 'previewMax', 'dedupe', 'restCacheHours', 'snapshot', 'open']);
 const SNAPSHOT_KEYS = new Set(['scale', 'cssDepth', 'limit', 'screenTypes', 'componentMinSize', 'skipPages', 'pluginWaitSec']);
 const OPEN_KEYS = new Set(['app', 'args', 'timeoutSec', 'userDataDir', 'duplicate']);
 
