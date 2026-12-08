@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 - `config.example.json` lists every setting with its default. The installer still creates `~/.fig-bridge/config.json` as `{}`.
 
+### Fixed
+- The plugin now runs in the figma-linux-next snap. The snap cannot read hidden folders in your home, so Figma failed with `Unable to load code` when loading `~/.fig-bridge/plugin`. When the snap is installed, `install.sh` builds the plugin in `~/fig-bridge-plugin/` and prints that manifest path. New `--plugin-dir <path>` option; with the snap, a path inside a hidden folder is refused. After upgrading, remove the old plugin in Figma and import the new manifest.
+
 ## [0.7.0] - 2026-12-07
 
 Upgrading: run the installer again, which creates `~/.fig-bridge/config.json`. If `~/.fig-bridge/.env` has settings other than `FIG_BRIDGE_SECRET` and `FIGMA_TOKEN`, move them to `config.json` (see [docs/configuration.md](docs/configuration.md)); they are now ignored with a warning. Close older Claude Code sessions so the new version serves the plugin.
