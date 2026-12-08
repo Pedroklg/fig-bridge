@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const VERSION = '0.7.0';
+export const VERSION = '0.7.1';
 export const log = (...parts) => process.stderr.write(`[fig-bridge] ${parts.join(' ')}\n`);
 
 const present = v => (v !== undefined && String(v).trim() !== '' ? v : undefined);
