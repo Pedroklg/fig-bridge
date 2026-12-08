@@ -852,6 +852,20 @@ ok(
   'cli.mjs config masks env secret, reports unset token, and appears in usage',
 );
 
+const exampleRun = await new Promise(res => {
+  const c = spawn('node', [path.join(root, 'server/cli.mjs'), 'config'], {
+    env: cleanCfgEnv({ FIG_BRIDGE_HOME: path.join(tmp, 'example-home'), FIG_BRIDGE_CONFIG: path.join(root, 'config.example.json') }),
+    cwd: proj,
+  });
+  let out = '', err = '';
+  c.stdout.on('data', d => out += d);
+  c.stderr.on('data', d => err += d);
+  c.on('close', code => res({ code, out, err }));
+});
+const exampleDefaults = exampleRun.out.split('\n').filter(l => l.includes('(default)') && !/FIG_BRIDGE_SECRET|FIGMA_TOKEN/.test(l));
+ok(exampleRun.code === 0 && exampleRun.err === '' && exampleDefaults.length === 0,
+  `config.example.json lists every setting and loads without warnings${exampleDefaults.length || exampleRun.err ? `: ${exampleRun.err}${exampleDefaults.join('; ')}` : ''}`);
+
 const envExample = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
 const envExampleKeys = [...envExample.matchAll(/^#?\s*([A-Z0-9_]+)=/gm)].map(m => m[1]);
 const cfgDoc = fs.readFileSync(path.join(root, 'docs/configuration.md'), 'utf8');
